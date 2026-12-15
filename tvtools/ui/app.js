@@ -908,20 +908,21 @@ async function shotViaDevice() {
 
 // Runs inside the system app (plain ES5). Starts getScreenshot() on the active app's iframe and
 // stores the outcome in window.__tvtShot, because evaluateJS cannot wait for a DOMRequest.
+// Uses the same lookup Gaia's own system app uses internally (js/screenshot_service.js
+// and js/app_window_manager.js in smart-system.gaiamobile.org, confirmed by unpacking the
+// CX750's own firmware - see tvtools/README.md): AppWindowManager.getActiveApp().iframe,
+// rather than guessing at DOM structure.
 function appShotKick() {
   window.__tvtShot = { state: 'pending' };
   try {
-    var frames = document.getElementsByTagName('iframe'), best = null, i, n, r;
-    for (i = 0; i < frames.length; i++) {
-      if (typeof frames[i].getScreenshot !== 'function') continue;
-      r = frames[i].getBoundingClientRect();
-      if (!r.width || !r.height) continue;
-      for (n = frames[i]; n; n = n.parentNode) {
-        if (n.classList && n.classList.contains('active') && n.classList.contains('appWindow')) { best = frames[i]; break; }
-      }
-      if (best) break;
+    if (typeof AppWindowManager === 'undefined' || !AppWindowManager.getActiveApp) {
+      throw new Error('no AppWindowManager in this page (not the system app, or a different Gaia build)');
     }
-    if (!best) throw new Error('no visible mozbrowser iframe with getScreenshot in the system app');
+    var app = AppWindowManager.getActiveApp();
+    if (!app || !app.iframe || typeof app.iframe.getScreenshot !== 'function') {
+      throw new Error('no active app with a getScreenshot-capable iframe');
+    }
+    var best = app.iframe;
     var req = best.getScreenshot(window.innerWidth, window.innerHeight, 'image/png');
     req.onsuccess = function () {
       var fr = new FileReader();
