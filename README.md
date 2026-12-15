@@ -1,4 +1,4 @@
-# fxos
+# undead-fox
 
 Tools and apps for developing on Firefox OS TVs (Panasonic VIERA CX/CR series, my Home Screen 2.0).
 
