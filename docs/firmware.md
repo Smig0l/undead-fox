@@ -197,4 +197,37 @@ There is **no** `sshd`, `telnetd`, `getty`, `dropbear` or `inetd` in the firmwar
 
 ## Can it run in a VM?
 
-No. The kernel and drivers are built for the TV's MediaTek MT53xx board, which QEMU doesn't emulate. A different FreeBSD kernel won't load Panasonic's drivers, and Gecko here depends on the TV's video hardware and overlay planes. For most questions, reading the rootfs is enough; to test behaviour, use the TV.
+No. The TV's own kernel and drivers are built for its MediaTek MT53xx board, which QEMU doesn't emulate. Running the userland on a stock FreeBSD kernel doesn't work either, because Panasonic's FreeBSD uses a different binary ABI (below). For most questions, reading the rootfs is enough; to test behaviour, use the TV.
+
+### What was tried
+
+The QEMU CPU is fine: the binaries are 32-bit ARMv7 (Cortex-A, VFPv4, NEON), which `qemu-system-arm` emulates. The test was to boot a stock FreeBSD on QEMU's generic board and `chroot` into the TV's rootfs, so its programs use their own loader and libraries:
+
+1. Boot the official `FreeBSD-14.4-RELEASE-arm-armv7-GENERICSD.img` with `qemu-system-arm -M virt -cpu cortex-a15`, using U-Boot from Ubuntu's `u-boot-qemu` package as `-bios` and the image as a virtio disk. Log in as `root` / `root`.
+2. Copy `root.tgz` into the VM and extract it to `/tv`, then `mount -t devfs devfs /tv/dev`.
+3. Run programs with `env -i chroot /tv <program>`, and trace them with `ktrace` / `kdump`.
+
+| Program | Result |
+|---|---|
+| `gzip -V` | Works. The TV's `ld-elf.so.1` and `libc.so.7` load and run on the new kernel. |
+| `sash`, `csh`, `tar`, `ps` | Segmentation fault early on: a jump to address 0. |
+| `b2g` | Loads its libraries, then exits with `Couldn't calculate the application directory.` before it loads `libxul.so`. |
+
+### Why it fails: 32-bit `time_t`
+
+Panasonic's FreeBSD 9.3 for ARM uses a **32-bit `time_t`**. Upstream FreeBSD has used 64-bit `time_t` on ARM in every release (checked in the 9.3, 10.4, 11.4 and 12.0 sources), and no stock kernel has a compatibility layer for the 32-bit layout.
+
+The evidence is in the TV's libc: its stdio code reads `st_mode` at offset 8 and `st_blksize` at offset 64 of `struct stat`, with a 100-byte buffer on the stack. With 64-bit `time_t`, `st_blksize` would sit at offset 88.
+
+So every system call that passes a structure holding a time, such as `stat`, `fstat`, `getrusage`, `gettimeofday` and `kevent`, has the wrong layout. The kernel's FreeBSD 11 compatibility calls (`compat11.stat`) are otherwise correct, but they write about 20 bytes more than the TV's code reserved:
+
+- In `sash`, `fstat` in libc's stdio buffer setup overwrites the saved return address, and the function returns to address 0.
+- `csh` crashes the same way right after `getrusage`, which returns two `timeval`s.
+- In `b2g`, resolving its own path calls `lstat("/usr")`, which overwrites the path buffer; the next lookup is for a garbled name and fails, so Gecko can't find its directory.
+
+### What it would take
+
+- **A kernel patch** adding a 32-bit-`time_t` system call layer that converts every structure holding a time. That would get the command-line tools running.
+- **Panasonic's middleware and hardware**, for `b2g` to go further: Gecko links against `libtvsh`, `libtvsh_sys`, `libdecbuf` and other Panasonic libraries, expects `tvsh`, `surfer` and the TV's daemons to be running, and draws through DirectFB's `viera` backend on the Mali GPU. Faking those amounts to emulating the TV.
+
+To test your own apps off the TV, a desktop Gecko 34 build is the practical option: same engine version, without the Panasonic APIs.
