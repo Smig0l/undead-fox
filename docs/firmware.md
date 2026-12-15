@@ -154,6 +154,38 @@ They go with the **`pana-ext`** permission, which `modules/PermissionsTable.jsm`
 
 `usr/local/` also holds Panasonic's native TV software outside Firefox OS: `bin/` (79 MB of native programs), `netflix/`, `emanual/` (the built-in manual), `minidom/`, `glisp/`, `freetime/`, `asr/` and others. These are not part of B2G and tvtools can't reach them.
 
+## System services and shell
+
+Firefox OS is only one process on this TV. It is launched and supervised by Panasonic's own native stack, which is where most of the system actually lives.
+
+### Boot and shell
+
+- **There is no bash.** The only shells are FreeBSD's `csh` and **`sash`** (BusyBox-style "stand-alone shell", `usr/bin/sash`), plus two tiny Panasonic ones, `mini_sh` and `fifosh`. The whole rootfs contains exactly one shell script, `usr/local/b2g/run-mozilla.sh`.
+- **Boot order:** `init` reads `etc/initrc` (a config file, not a script — static network params, hostname `target1`), which runs `/usr/target/startrc`. That is the one real startup script, with a `#!/usr/bin/sash` line: it sets up the environment (NSS, `LD_LIBRARY_PATH`, `ICU_DATA`), starts `automountd` and `initcfg`, then `exec`s **`tvsh`**, the TV shell.
+- **`tvsh`** is the top-level supervisor. It launches the native daemons (`idcd`, `tubed`, `exvd`, …) and then **`surfer`**, which starts the B2G/Gecko process. So Firefox OS is a child of `surfer`, not of the system init.
+
+### Lisp
+
+`surfer` embeds a Lisp interpreter, and a large part of the TV's UI logic — panels, the on-screen keyboard, subtitles, auto-setup, parental lock — is written in it. There are **1055 `.lsp` files** under `usr/local/glisp/`, including the glue that waits for the B2G app and routes remote-control keys into it (`glisp/surfer/b2g-app-wait.lsp`, `b2g_key_delivery.lsp`). This is the layer that decides what the hardware does; Gecko mostly just draws the home screen and apps on top.
+
+### Native daemons
+
+`usr/local/bin/` has ~120 native programs. The long-running services include:
+
+| Area | Daemons |
+|---|---|
+| Networking | `dhcpc`/`dhcpd`, `autoip`, `wpa_supplicant`, `ipnetd`, `thttpd` (a small web server) |
+| DLNA / sharing | `dlnad`, `nmbd`, `smbd`, `smbfsd`, `smbscan` (Samba, for media sharing) |
+| TV / tuning | `streamd`, `mcastd`, `dsmcc2`, the various `*_scan` programs, `epg_pal`, `infobard` |
+| Media playback | `netflixd`, `mplayer`, `hls_player`, `mcast_player`, `omplayer` |
+| Bluetooth | `bluetoothd`, `bsa_server`, `bsa_manager`, `btset` |
+| Input / remote | `idcd`, `bidicomd`, `ipvoiced`, `asrd` (speech) |
+| System | `cron`, `logger`, `card`, `usbd`, `user_agentd`, `customer_download` |
+
+### No remote login
+
+There is **no** `sshd`, `telnetd`, `getty`, `dropbear` or `inetd` in the firmware, so the TV offers no interactive login or remote shell. The only official way in for development is the devtools debugger that tvtools uses (the socket set by `devtools.debugger.unix-domain-socket` in the prefs). That attaches to Gecko only — it reaches the apps, not `tvsh`, the Lisp layer or the native daemons.
+
 ## Can it run in a VM?
 
 No. The kernel and drivers are built for the TV's MediaTek MT5595 board, which QEMU doesn't emulate. A different FreeBSD kernel won't load Panasonic's drivers, and Gecko here depends on the TV's video hardware and overlay planes. For most questions, reading the rootfs is enough; to test behaviour, use the TV.
