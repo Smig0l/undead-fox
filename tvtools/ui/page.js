@@ -201,3 +201,44 @@ export function domHelperSource() {
 export function interceptorSource(rules) {
   return '(' + installInterceptor.toString().replace('__RULES__', JSON.stringify(rules)) + ')()';
 }
+
+/* ---------- capturable launch: the host page around the app's frame ---------- */
+
+// Replace the app's page with an empty one. A blob: page keeps the app's origin and permissions,
+// and unlike clearing the DOM it also stops the app's scripts. Returns the app's URL.
+export function hostNavigate() {
+  var url = location.href;
+  var html = '<!DOCTYPE html><html><head><title>tvtools host</title></head>' +
+    '<body style="margin:0;background:#000;overflow:hidden"></body></html>';
+  setTimeout(function () { location.href = URL.createObjectURL(new Blob([html], { type: 'text/html' })); }, 0);
+  return url;
+}
+
+// Runs in the host page: load the app in a full-screen frame. False if the TV gives it no getScreenshot().
+export function hostSetup(url) {
+  var f = document.createElement('iframe');
+  var H = window.__tvtHost = { frame: f, loaded: false, shot: null };
+  f.setAttribute('mozbrowser', 'true');
+  f.setAttribute('mozallowfullscreen', 'true');
+  f.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;border:0';
+  f.addEventListener('mozbrowserloadend', function () { H.loaded = true; });
+  f.addEventListener('mozbrowserclose', function () { window.close(); }); // the app called window.close()
+  window.addEventListener('focus', function () { f.focus(); });           // remote keys go to the app
+  f.src = url;
+  document.body.appendChild(f);
+  f.focus();
+  return typeof f.getScreenshot === 'function';
+}
+
+// Runs in the host page. evaluateJS can't wait for a DOMRequest, so the result is left in H.shot.
+export function hostShot() {
+  var s = window.__tvtHost.shot = { state: 'pending', url: null };
+  var req = window.__tvtHost.frame.getScreenshot(window.innerWidth, window.innerHeight, 'image/png');
+  req.onsuccess = function () {
+    var fr = new FileReader();
+    fr.onload = function () { s.url = fr.result; s.state = 'ok'; };
+    fr.onerror = function () { s.state = 'FileReader failed'; };
+    fr.readAsDataURL(req.result);
+  };
+  req.onerror = function () { s.state = String(req.error && req.error.name || 'failed'); };
+}

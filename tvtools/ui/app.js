@@ -1,5 +1,5 @@
 import { RDP, gripText } from './rdp.js';
-import { domHelperSource, interceptorSource } from './page.js';
+import { domHelperSource, interceptorSource, hostNavigate, hostSetup, hostShot } from './page.js';
 
 const $ = (s) => document.querySelector(s);
 function h(tag, props = {}, ...kids) {
@@ -18,6 +18,7 @@ const rdp = new RDP();
 const S = {
   root: null, webapps: null, device: null,
   target: null, targetName: '', console: null, thread: null,
+  frame: null, framing: false, // capturable launch: { hostId, grip } while attached inside the host's frame
   paused: null, internalPause: 0, frames: [], selFrame: null,
   sources: new Map(), curSource: null, bps: [],
   net: new Map(),
@@ -147,8 +148,10 @@ async function refreshApps() {
         h('td', {},
           isRunning
             ? [h('button', { class: 'small', onclick: () => attachApp(a.manifestURL, name) }, 'attach'), ' ',
+               captureButton(a, name), ' ',
                h('button', { class: 'small', onclick: () => rdp.request(S.webapps, 'close', { manifestURL: a.manifestURL }).then(refreshApps) }, 'close')]
-            : h('button', { class: 'small', onclick: () => launchAndAttach(a.manifestURL, name) }, 'launch'),
+            : [h('button', { class: 'small', onclick: () => launchAndAttach(a.manifestURL, name) }, 'launch'), ' ',
+               captureButton(a, name)],
           ' ',
           a.removable !== false ? h('button', { class: 'small', onclick: () => uninstall(a.manifestURL, name) }, 'uninstall') : null)));
     }
@@ -197,18 +200,43 @@ function explainRefusal(msg) {
   return '';
 }
 
-async function launchAndAttach(manifestURL, name) {
-  try { await rdp.request(S.webapps, 'launch', { manifestURL }); } catch (e) { alert('launch failed: ' + e.message + explainRefusal(e.message)); return; }
-  await attachApp(manifestURL, name, 10);
+// "capturable" (re)starts the app inside a full-screen mozbrowser frame, which the Screenshot tab
+// can capture. Only apps with the `browser` permission can host one.
+function captureButton(a, name) {
+  const perms = a.manifest && a.manifest.permissions;
+  const ok = !a.manifest || !!(perms && perms.browser);
+  return h('button', {
+    class: 'small', disabled: !ok,
+    title: ok ? 'Restart the app inside a frame that the Screenshot tab can capture'
+      : 'Needs "browser" in the manifest\'s permissions',
+    onclick: () => launchCapturable(a.manifestURL, name),
+  }, 'capturable');
 }
 
-async function attachApp(manifestURL, name, retries = 0) {
+async function launchCapturable(manifestURL, name) {
+  if (S.target && S.target._manifestURL === manifestURL) await detachTarget();
+  try {
+    const { apps = [] } = await rdp.request(S.webapps, 'listRunningApps');
+    if (apps.includes(manifestURL)) {
+      await rdp.request(S.webapps, 'close', { manifestURL });
+      await new Promise((res) => setTimeout(res, 1500));
+    }
+  } catch (e) { alert('restart failed: ' + e.message + explainRefusal(e.message)); return; }
+  await launchAndAttach(manifestURL, name, true);
+}
+
+async function launchAndAttach(manifestURL, name, capturable = false) {
+  try { await rdp.request(S.webapps, 'launch', { manifestURL }); } catch (e) { alert('launch failed: ' + e.message + explainRefusal(e.message)); return; }
+  await attachApp(manifestURL, name, 10, capturable);
+}
+
+async function attachApp(manifestURL, name, retries = 0, capturable = false) {
   for (let i = 0; ; i++) {
     try {
       const r = await rdp.request(S.webapps, 'getAppActor', { manifestURL });
       const form = r.actor;
       form._manifestURL = manifestURL;
-      await attachTarget(form, name);
+      await attachTarget(form, name, capturable);
       refreshApps();
       return;
     } catch (e) {
@@ -256,7 +284,41 @@ $('#install').addEventListener('click', async () => {
 
 /* ================= target attach / detach ================= */
 
-async function attachTarget(form, name) {
+async function waitFor(what, test, ms = 15000) {
+  for (const end = Date.now() + ms; Date.now() < end;) {
+    try { if (await test()) return; } catch { /* page is between documents */ }
+    await new Promise((res) => setTimeout(res, 250));
+  }
+  throw new Error('timed out waiting for ' + what);
+}
+
+// Put the attached app inside a mozbrowser frame (or adopt the frame from an earlier attach), then
+// point the tab actor at it so every panel works on the app and not on the host page.
+async function enterFrame(form, create) {
+  const hosted = () => evalStr('!!window.__tvtHost');
+  if (!(await hosted())) {
+    if (!create) return;
+    await waitFor('the app to load', () => evalStr('document.readyState === "complete" && location.href !== "about:blank"'));
+    const url = await evalStr(`(${hostNavigate})()`);
+    await waitFor('the host page', () => evalStr('location.protocol === "blob:" && document.readyState === "complete"'));
+    if (!(await evalStr(`(${hostSetup})(${JSON.stringify(url)})`))) {
+      await evalStr(`location.href = ${JSON.stringify(url)}; 1`);
+      throw new Error('the TV gave the frame no getScreenshot(). Does the manifest ask for the "browser" permission?');
+    }
+    await waitFor('the app to load in its frame', () => evalStr('window.__tvtHost.loaded'));
+  }
+  const r = await rdp.request(S.console, 'evaluateJS', { text: 'window.__tvtHost.frame' });
+  // Listed depth first: the host, then the app's frame, then any frames of the app's own.
+  // Once switched, listFrames no longer shows the host, so keep its id for the way back.
+  const { frames = [] } = await rdp.request(form.actor, 'listFrames');
+  const i = frames.findIndex((f) => /^blob:/.test(f.url));
+  if (i < 0 || !frames[i + 1] || !r.result || !r.result.actor) throw new Error('the TV does not list the app\'s frame');
+  await rdp.request(form.actor, 'switchToFrame', { windowId: frames[i + 1].id });
+  S.frame = { hostId: frames[i].id, grip: r.result.actor };
+  await waitFor('devtools to enter the frame', () => evalStr('!window.__tvtHost'));
+}
+
+async function attachTarget(form, name, capturable = false) {
   await detachTarget();
   S.target = form;
   S.targetName = name;
@@ -270,6 +332,10 @@ async function attachTarget(form, name) {
   }
 
   if (S.console) {
+    S.framing = true;
+    try { await enterFrame(form, capturable); } catch (e) { logLine('warn', 'capturable launch failed: ' + e.message); if (capturable) alert('capturable launch failed: ' + e.message); }
+    S.framing = false;
+    if (S.target !== form) return; // app closed meanwhile
     await rdp.request(S.console, 'startListeners', { listeners: ['PageError', 'ConsoleAPI', 'NetworkActivity'] })
       .catch((e) => logLine('warn', 'startListeners: ' + e.message));
     setBodyCapture();
@@ -282,7 +348,7 @@ async function attachTarget(form, name) {
     } catch { /* ignore */ }
   }
 
-  $('#target').textContent = name;
+  $('#target').textContent = name + (S.frame ? ' (capturable)' : '');
   $('#target').className = 'pill ok';
   $('#reload').disabled = false;
   logLine('info', '— attached to ' + name + ' —');
@@ -295,15 +361,17 @@ async function attachTarget(form, name) {
 
 async function detachTarget() {
   if (!S.target) return;
-  const t = S.target, c = S.console, th = S.thread;
+  const t = S.target, c = S.console, th = S.thread, fr = S.frame;
   resetTarget();
   if (th) await rdp.request(th, 'detach').catch(() => {});
   if (c) await rdp.request(c, 'stopListeners', { listeners: ['PageError', 'ConsoleAPI', 'NetworkActivity'] }).catch(() => {});
+  if (fr) await rdp.request(t.actor, 'switchToFrame', { windowId: fr.hostId }).catch(() => {});
   await rdp.request(t.actor, 'detach').catch(() => {});
 }
 
 function resetTarget() {
-  S.target = S.console = S.thread = null;
+  S.target = S.console = S.thread = S.frame = null;
+  S.framing = false;
   S.paused = null; S.frames = []; S.selFrame = null;
   S.sources.clear(); S.curSource = null; S.bps = [];
   $('#target').textContent = 'no target';
@@ -316,10 +384,13 @@ function resetTarget() {
 }
 
 $('#reload').addEventListener('click', () => {
-  if (S.target) rdp.request(S.target.actor, 'reload').catch((e) => evalStr('location.reload()').catch(() => alert(e.message)));
+  // Reloading the tab would reload the host page, so reload the framed app itself.
+  if (S.frame) evalStr('location.reload()').catch((e) => alert(e.message));
+  else if (S.target) rdp.request(S.target.actor, 'reload').catch((e) => evalStr('location.reload()').catch(() => alert(e.message)));
 });
 
 async function onNavigated(p) {
+  if (S.framing || p.isFrameSwitching) return;
   if (p.state === 'start') {
     logLine('info', '— navigating to ' + p.url + ' —');
     S.sources.clear(); renderSources();
@@ -337,8 +408,8 @@ async function onNavigated(p) {
 async function evalStr(code, frameActor) { return evalOn(S.console, code, frameActor); }
 
 // Same, but on any console actor (used to reach the system app or the chrome process).
-async function evalOn(consoleActor, code, frameActor) {
-  const r = await rdp.request(consoleActor, 'evaluateJS', frameActor ? { text: code, frameActor } : { text: code });
+async function evalOn(consoleActor, code, frameActor, extra = {}) {
+  const r = await rdp.request(consoleActor, 'evaluateJS', { text: code, ...(frameActor ? { frameActor } : {}), ...extra });
   if (r.exception !== undefined && r.exception !== null) {
     const ex = await rdp.fullString(r.exception);
     throw new Error(typeof ex === 'object' ? (r.exceptionMessage || gripText(ex)) : String(ex));
@@ -911,7 +982,8 @@ setPausedUI(false);
 
 // The device actor draws the chrome window with DRAWWINDOW_USE_WIDGET_LAYERS. On a TV with an
 // asynchronous compositor nothing is read back, so the canvas stays rgba(0,0,0,0) (see issue #2).
-// So there are three ways to get a screen, and the Screenshot tab can try each one:
+// So there are several ways to get a screen, and the Screenshot tab can try each one:
+//   frame  : getScreenshot() on the frame a "capturable" launch put the app in. Works on the CX750.
 //   device : the deviceActor, as before
 //   app    : iframe.getScreenshot() on the active app, evaluated in the system app
 //   chrome : drawWindow() without WIDGET_LAYERS, evaluated in a chrome-privileged console
@@ -921,6 +993,21 @@ let shotBusy = false;
 let shotPreferred = null; // method that last gave a usable image in auto mode
 const shotInfo = (text, cls = 'dim') => { $('#shot-info').textContent = text; $('#shot-info').className = cls; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Binding the host's iframe makes the console evaluate in the host page, so the debugger and the
+// other panels stay in the app.
+async function shotViaFrame() {
+  if (!S.frame) throw new Error('the attached app was not launched with "capturable" (Apps tab)');
+  const run = (code) => evalOn(S.console, code, null, { bindObjectActor: S.frame.grip });
+  await run(`(${hostShot})()`);
+  for (let i = 0; i < 60; i++) {
+    await sleep(250);
+    const st = await run('window.__tvtHost.shot.state');
+    if (st === 'ok') return run('window.__tvtHost.shot.url');
+    if (st !== 'pending') throw new Error('getScreenshot: ' + st);
+  }
+  throw new Error('getScreenshot did not answer within 15 s' + (S.paused ? ' (the app is paused in the debugger)' : ''));
+}
 
 async function shotViaDevice() {
   if (!S.device) throw new Error('no device actor on this runtime');
@@ -1013,7 +1100,7 @@ async function shotViaChrome() {
 
 // Extra per-method remark from the last run, shown next to the result.
 const shotNotes = {};
-const SHOT_METHODS = { device: shotViaDevice, app: shotViaApp, chrome: shotViaChrome };
+const SHOT_METHODS = { frame: shotViaFrame, device: shotViaDevice, app: shotViaApp, chrome: shotViaChrome };
 
 // Decode the PNG here and report what came back, so a blank result can be told
 // apart from a broken one.
@@ -1080,11 +1167,11 @@ async function takeShot() {
       if (first) showShot(first);
       return;
     }
-    // auto: try the method that worked last time first, skip chrome when no chrome console exists.
+    // auto: the frame when there is one, then the method that worked last time. Skip chrome when no chrome console exists.
     const order = mode === 'auto'
-      ? ['device', 'app', 'chrome'].filter((m) => m !== 'chrome' || (S.root && S.root.consoleActor))
+      ? ['frame', 'device', 'app', 'chrome'].filter((m) => (m !== 'frame' || S.frame) && (m !== 'chrome' || (S.root && S.root.consoleActor)))
       : [mode];
-    if (mode === 'auto' && shotPreferred && order.includes(shotPreferred)) {
+    if (mode === 'auto' && !S.frame && shotPreferred && order.includes(shotPreferred)) {
       order.splice(order.indexOf(shotPreferred), 1);
       order.unshift(shotPreferred);
     }
@@ -1104,7 +1191,8 @@ async function takeShot() {
     }
     if (mode === 'auto') shotPreferred = null;
     if (fallback) showShot(fallback);
-    shotInfo((mode === 'auto' ? '⚠ no method gave a usable image\n' : '⚠ ') + notes.join('\n'), 'st-warn');
+    shotInfo((mode === 'auto' ? '⚠ no method gave a usable image\n' : '⚠ ') + notes.join('\n') +
+      (S.frame ? '' : '\nTo capture your own app, start it with "capturable" in the Apps tab.'), 'st-warn');
   } catch (e) {
     if (shotTimer) { clearInterval(shotTimer); shotTimer = null; $('#shot-auto').checked = false; }
     shotInfo('✘ screenshot failed: ' + e.message, 'st-err');
