@@ -63,5 +63,5 @@ When you develop in a current browser, check MDN's compatibility tables against 
 ## Known limits
 
 - The TV refuses to install certified apps, or apps that ask for certified-only permissions.
-- Screenshots come back empty on the VIERA CX ([#2](https://github.com/Smig0l/undead-fox/issues/2)).
+- The VIERA CX gives no screenshot of the whole screen ([#2](https://github.com/Smig0l/undead-fox/issues/2)). tvtools can capture apps you installed yourself: start them with **capturable** ([how](tvtools/README.md#screenshots)).
 - Source for the TV setup steps: MDN's archived "How to connect WebIDE to TV (VIERA)" page, in [mdn/archived-content](https://github.com/mdn/archived-content) under `files/en-us/mozilla/firefox_os_for_tv/`.
