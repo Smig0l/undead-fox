@@ -161,7 +161,7 @@ $('#refresh-apps').addEventListener('click', refreshApps);
 
 async function uninstall(manifestURL, name) {
   if (!confirm('Uninstall ' + name + ' from the TV?')) return;
-  try { await rdp.request(S.webapps, 'uninstall', { manifestURL }); } catch (e) { alert(e.message); }
+  try { await rdp.request(S.webapps, 'uninstall', { manifestURL }); } catch (e) { alert(e.message + explainRefusal(e.message)); }
   refreshApps();
 }
 
@@ -176,8 +176,29 @@ function renderTabsList(tabs) {
   }
 }
 
+// The TV's debugger refuses some things with errors that don't say why
+// (getAppActor even answers 'appNotFound' for an app that is running). These
+// are the refusals the VIERA firmware's webapps actor can give; see docs/firmware.md.
+function explainRefusal(msg) {
+  if (/appNotFound/.test(msg)) {
+    return ' — the TV only lets the debugger reach apps you installed yourself. Built-in apps ' +
+      '(YouTube, Netflix, Apps Market, the system app…) are hidden from it. If this is your app, it may still be starting.';
+  }
+  if (/Certified app is forbidden/i.test(msg)) {
+    return ' — the TV refuses to install certified apps. Use "type": "privileged" or leave type out.';
+  }
+  if (/permissions is forbidden/i.test(msg)) {
+    return ' — the TV refuses apps that ask for embed-apps, engineering-mode, embed-widgets or pana-ext. ' +
+      'Remove those from the manifest.';
+  }
+  if (/\bforbidden\b/.test(msg)) {
+    return ' — the TV only lets the debugger manage apps you installed yourself.';
+  }
+  return '';
+}
+
 async function launchAndAttach(manifestURL, name) {
-  try { await rdp.request(S.webapps, 'launch', { manifestURL }); } catch (e) { alert('launch failed: ' + e.message); return; }
+  try { await rdp.request(S.webapps, 'launch', { manifestURL }); } catch (e) { alert('launch failed: ' + e.message + explainRefusal(e.message)); return; }
   await attachApp(manifestURL, name, 10);
 }
 
@@ -191,7 +212,7 @@ async function attachApp(manifestURL, name, retries = 0) {
       refreshApps();
       return;
     } catch (e) {
-      if (i >= retries) { alert('attach failed: ' + e.message); return; }
+      if (i >= retries) { alert('attach failed: ' + e.message + explainRefusal(e.message)); return; }
       await new Promise((res) => setTimeout(res, 700));
     }
   }
@@ -228,7 +249,8 @@ $('#install').addEventListener('click', async () => {
     await launchAndAttach(manifestURL, appId);
     st.textContent = '✔ installed and attached: ' + manifestURL;
   } catch (e) {
-    st.textContent = '✘ ' + e.message + (/denied|certified|permission/i.test(e.message) ? ' (certified app or disallowed permission?)' : '');
+    st.textContent = '✘ ' + e.message + (explainRefusal(e.message) ||
+      (/denied|certified|permission/i.test(e.message) ? ' (certified app or disallowed permission?)' : ''));
   }
 });
 
@@ -312,8 +334,11 @@ async function onNavigated(p) {
 }
 
 // Evaluate JS in the app and return the result as a plain string.
-async function evalStr(code, frameActor) {
-  const r = await rdp.request(S.console, 'evaluateJS', frameActor ? { text: code, frameActor } : { text: code });
+async function evalStr(code, frameActor) { return evalOn(S.console, code, frameActor); }
+
+// Same, but on any console actor (used to reach the system app or the chrome process).
+async function evalOn(consoleActor, code, frameActor) {
+  const r = await rdp.request(consoleActor, 'evaluateJS', frameActor ? { text: code, frameActor } : { text: code });
   if (r.exception !== undefined && r.exception !== null) {
     const ex = await rdp.fullString(r.exception);
     throw new Error(typeof ex === 'object' ? (r.exceptionMessage || gripText(ex)) : String(ex));
@@ -884,9 +909,18 @@ setPausedUI(false);
 
 /* ================= Screenshot ================= */
 
+// The device actor draws the chrome window with DRAWWINDOW_USE_WIDGET_LAYERS. On a TV with an
+// asynchronous compositor nothing is read back, so the canvas stays rgba(0,0,0,0) (see issue #2).
+// So there are three ways to get a screen, and the Screenshot tab can try each one:
+//   device : the deviceActor, as before
+//   app    : iframe.getScreenshot() on the active app, evaluated in the system app
+//   chrome : drawWindow() without WIDGET_LAYERS, evaluated in a chrome-privileged console
+
 let shotTimer = null;
 let shotBusy = false;
+let shotPreferred = null; // method that last gave a usable image in auto mode
 const shotInfo = (text, cls = 'dim') => { $('#shot-info').textContent = text; $('#shot-info').className = cls; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function shotViaDevice() {
   if (!S.device) throw new Error('no device actor on this runtime');
@@ -894,6 +928,92 @@ async function shotViaDevice() {
   const v = r.value !== undefined ? r.value : r.dataURL;
   return rdp.fullString(v);
 }
+
+// Runs inside the system app (plain ES5). Starts getScreenshot() on the active app's iframe and
+// stores the outcome in window.__tvtShot, because evaluateJS cannot wait for a DOMRequest.
+// Uses the same lookup Gaia's own system app uses internally (js/screenshot_service.js
+// and js/app_window_manager.js in smart-system.gaiamobile.org, confirmed by unpacking the
+// CX750's own firmware - see issue #2): AppWindowManager.getActiveApp().iframe,
+// rather than guessing at DOM structure.
+function appShotKick() {
+  window.__tvtShot = { state: 'pending' };
+  try {
+    if (typeof AppWindowManager === 'undefined' || !AppWindowManager.getActiveApp) {
+      throw new Error('no AppWindowManager in this page (not the system app, or a different Gaia build)');
+    }
+    var app = AppWindowManager.getActiveApp();
+    if (!app || !app.iframe || typeof app.iframe.getScreenshot !== 'function') {
+      throw new Error('no active app with a getScreenshot-capable iframe');
+    }
+    var best = app.iframe;
+    // Same call as Panasonic's screenshot_service.js (width, height; the default type is PNG).
+    // getActiveApp() falls back to the homescreen when no app is active, so say which it was.
+    var home = !!app.isHomescreen;
+    var req = best.getScreenshot(window.innerWidth, window.innerHeight);
+    req.onsuccess = function () {
+      var fr = new FileReader();
+      fr.onload = function () { window.__tvtShot = { state: 'ok', url: fr.result, home: home, from: String(best.src || best.getAttribute('src')) }; };
+      fr.onerror = function () { window.__tvtShot = { state: 'error', why: 'FileReader failed' }; };
+      fr.readAsDataURL(req.result);
+    };
+    req.onerror = function () { window.__tvtShot = { state: 'error', why: 'getScreenshot error: ' + (req.error && (req.error.name || req.error)) }; };
+  } catch (e) { window.__tvtShot = { state: 'error', why: String(e && e.message || e) }; }
+  return 'started';
+}
+
+// Runs in a chrome-privileged console. No WIDGET_LAYERS, so Gecko paints into the canvas itself.
+function chromeShotSource() {
+  var win = Components.classes['@mozilla.org/appshell/window-mediator;1']
+    .getService(Components.interfaces.nsIWindowMediator).getMostRecentWindow('navigator:browser');
+  if (!win) throw new Error('no chrome window');
+  var dpr = win.devicePixelRatio || 1, w = win.innerWidth, h = win.innerHeight;
+  var c = win.document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas');
+  c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+  var ctx = c.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.drawWindow(win, 0, 0, w, h, 'rgb(255,255,255)', ctx.DRAWWINDOW_DRAW_VIEW);
+  return c.toDataURL('image/png');
+}
+
+// Console of the system app, found from a fresh listTabs.
+async function systemConsole() {
+  const root = await rdp.request('root', 'listTabs');
+  const tab = (root.tabs || []).find((t) => /system\.gaiamobile/.test(t.url || ''));
+  if (!tab || !tab.consoleActor) throw new Error('the system app is not in the tab list');
+  return tab;
+}
+
+async function shotViaApp() {
+  const tab = await systemConsole();
+  const run = (code) => evalOn(tab.consoleActor, code);
+  try { await run('1'); } catch (e) {
+    await rdp.request(tab.actor, 'attach');
+    await run('1');
+  }
+  shotNotes.app = '';
+  await run('(' + appShotKick.toString() + ')()');
+  for (let i = 0; i < 40; i++) {
+    await sleep(250);
+    const j = await run('JSON.stringify(window.__tvtShot||{})');
+    const st = JSON.parse(j);
+    if (st.state === 'ok') {
+      shotNotes.app = st.home ? 'homescreen, no app is active' : '';
+      return st.url;
+    }
+    if (st.state === 'error') throw new Error(st.why);
+  }
+  throw new Error('getScreenshot did not answer within 10 s');
+}
+
+async function shotViaChrome() {
+  const target = S.root && (S.root.consoleActor);
+  if (!target) throw new Error('this runtime exposes no chrome console actor');
+  return evalOn(target, '(' + chromeShotSource.toString() + ')()');
+}
+
+// Extra per-method remark from the last run, shown next to the result.
+const shotNotes = {};
+const SHOT_METHODS = { device: shotViaDevice, app: shotViaApp, chrome: shotViaChrome };
 
 // Decode the PNG here and report what came back, so a blank result can be told
 // apart from a broken one.
@@ -922,23 +1042,69 @@ function inspectImage(url) {
   });
 }
 
+// Run one method and summarise it: { method, url, ok, usable, text }.
+async function tryShot(method) {
+  try {
+    const url = await SHOT_METHODS[method]();
+    const info = await inspectImage(url);
+    if (!info.ok) return { method, ok: false, usable: false, text: info.why };
+    const size = `${info.w}×${info.h}, ${Math.round(url.length / 1024)} kB`;
+    if (info.uniform) return { method, url, ok: true, usable: false, text: `${size}: one colour only (${info.color}), empty frame` };
+    return { method, url, ok: true, usable: true, text: size + (shotNotes[method] ? ` (${shotNotes[method]})` : '') };
+  } catch (e) {
+    return { method, ok: false, usable: false, text: e.message };
+  }
+}
+
+function showShot(r) {
+  $('#shot-img').src = r.url;
+  $('#shot-save').href = r.url;
+  $('#shot-save').hidden = false;
+}
+
 async function takeShot() {
   if (shotBusy) return;
   shotBusy = true;
   try {
-    shotInfo('requesting screen from the TV…');
-    const url = await shotViaDevice();
-    const info = await inspectImage(url);
-    if (!info.ok) { shotInfo('✘ ' + info.why, 'st-err'); return; }
-    $('#shot-img').src = url;
-    $('#shot-save').href = url;
-    $('#shot-save').hidden = false;
-    const size = `${info.w}×${info.h}, ${Math.round(url.length / 1024)} kB`;
-    if (info.uniform) {
-      shotInfo(`⚠ ${size}: the whole image is one colour (${info.color}). The TV returned an empty frame.`, 'st-warn');
-    } else {
-      shotInfo(`✔ ${size}`);
+    const mode = $('#shot-mode').value;
+    if (mode === 'all') {
+      shotInfo('trying every method…');
+      const lines = [];
+      let first = null;
+      for (const m of Object.keys(SHOT_METHODS)) {
+        const r = await tryShot(m);
+        lines.push(`${r.usable ? '✔' : r.ok ? '⚠' : '✘'} ${m}: ${r.text}`);
+        if (r.url && (r.usable || !first)) first = r;
+        shotInfo(lines.join('\n'));
+      }
+      if (first) showShot(first);
+      return;
     }
+    // auto: try the method that worked last time first, skip chrome when no chrome console exists.
+    const order = mode === 'auto'
+      ? ['device', 'app', 'chrome'].filter((m) => m !== 'chrome' || (S.root && S.root.consoleActor))
+      : [mode];
+    if (mode === 'auto' && shotPreferred && order.includes(shotPreferred)) {
+      order.splice(order.indexOf(shotPreferred), 1);
+      order.unshift(shotPreferred);
+    }
+    const notes = [];
+    let fallback = null; // an unusable (blank) image, shown only if nothing better turns up
+    for (const m of order) {
+      shotInfo(`requesting screen from the TV (${m})…`);
+      const r = await tryShot(m);
+      if (r.url && !r.usable && !fallback) fallback = r;
+      if (r.usable) {
+        showShot(r);
+        if (mode === 'auto') shotPreferred = m;
+        shotInfo(`✔ ${m}: ${r.text}` + (notes.length ? '\n(earlier: ' + notes.join('; ') + ')' : ''));
+        return;
+      }
+      notes.push(`${m}: ${r.text}`);
+    }
+    if (mode === 'auto') shotPreferred = null;
+    if (fallback) showShot(fallback);
+    shotInfo((mode === 'auto' ? '⚠ no method gave a usable image\n' : '⚠ ') + notes.join('\n'), 'st-warn');
   } catch (e) {
     if (shotTimer) { clearInterval(shotTimer); shotTimer = null; $('#shot-auto').checked = false; }
     shotInfo('✘ screenshot failed: ' + e.message, 'st-err');

@@ -42,6 +42,7 @@
 
           <h3>Apps <button id="refresh-apps" class="small">refresh</button></h3>
           <table id="apps" class="grid"><thead><tr><th>Name</th><th>Type</th><th>Manifest URL</th><th></th></tr></thead><tbody></tbody></table>
+          <p class="dim">Only apps you installed yourself are listed. On the VIERA the debugger hides built-in apps (YouTube, Netflix, Apps Market, the system app) and won't attach to them, because <code>devtools.debugger.forbid-certified-apps</code> is on.</p>
 
           <h3>Tabs <span class="dim">(desktop Firefox / browser runtimes)</span></h3>
           <table id="tabs-list" class="grid"><thead><tr><th>Title</th><th>URL</th><th></th></tr></thead><tbody></tbody></table>
@@ -129,6 +130,13 @@
     <section id="panel-screen" class="panel">
       <div class="toolbar">
         <button id="shot">Take screenshot</button>
+        <select id="shot-mode" title="Which way to grab the screen">
+          <option value="auto">auto (try each until one works)</option>
+          <option value="device">device actor</option>
+          <option value="app">active app (getScreenshot)</option>
+          <option value="chrome">chrome drawWindow</option>
+          <option value="all">compare all methods</option>
+        </select>
         <label><input type="checkbox" id="shot-auto"> refresh every 2s</label>
         <a id="shot-save" download="tv.png" hidden>save png</a>
       </div>

@@ -17,7 +17,7 @@ Enter the TV's IP (port **52222**) and click **Connect**, then press **OK** on t
 | **Network** | Every request with status, type, size and time. Click a row for headers, request body and response body; images show as previews. |
 | **Request rules** | Block, delay or mock any XHR or fetch inside the app. Match by substring or `/regex/`; the rules are re-applied after reloads. |
 | **Debugger** | Sources, breakpoints (click a line number), pause, step over/in/out (F8/F10/F11), pause on exceptions, call stack, scopes. |
-| **Screenshot** | Grabs the TV screen, optionally every 2 s. Each shot reports its size and warns if the TV sent an empty, single-colour frame. |
+| **Screenshot** | Grabs the TV screen, optionally every 2 s, and warns if the frame is empty. Three capture methods (device actor, the active app's `getScreenshot()`, chrome `drawWindow`); *auto* tries them in turn, *compare all methods* shows what each returns. |
 | **Protocol** | Every raw packet in both directions. You can also send packets by hand. |
 
 ## How it works
@@ -29,4 +29,6 @@ Elements and Request rules work by running small helpers inside the app (`ui/pag
 
 - Request rules only cover XHR and fetch made after the rules are injected. That rules out requests during the app's first load before attaching, and images, CSS and iframes. To catch those, use a real HTTP proxy.
 - Every new connection triggers the OK prompt on the TV.
+- On the VIERA the debugger only reaches apps you installed yourself: built-in apps (YouTube, Netflix, Apps Market, the system app) are hidden and can't be attached to. tvtools explains this and other refusals when they happen.
+- Screenshots from the device actor are empty on the VIERA CX; whether the other methods work is still open ([#2](https://github.com/Smig0l/undead-fox/issues/2)).
 - Built against the protocol as Gecko ~32–45 spoke it. The relay and page helpers have been tested here, but **not yet against a real VIERA**. If a panel misbehaves, check the Protocol tab: there are fallbacks for the older breakpoint and source APIs, but a reply shape may still differ.

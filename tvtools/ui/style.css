@@ -102,3 +102,5 @@ ul { list-style: none; margin: 0; padding: 0; }
 
 #shot-img { max-width: 100%; border: 1px solid var(--line); }
 .mono { font-family: ui-monospace, Menlo, monospace; }
+
+#shot-info { white-space: pre-line; }

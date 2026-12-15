@@ -22,8 +22,19 @@ Tools and apps for developing on Firefox OS TVs (Panasonic VIERA CX/CR series, m
 4. Enter the TV's IP and click **Connect** (port 52222), then press **OK** on the TV.
 5. In **Apps**, install from the folder `apps/tv-inspector`.
 
+## What the TV runs
+
+From the CX750's firmware (update v3.252):
+
+- **FreeBSD 9.3 on 32-bit ARM**, not Android gonk like Mozilla's reference phones. Panasonic's hardware glue isn't in the public B2G source.
+- **Gecko 34.0** (`BuildID=20180822032054`), kept on 34 rather than moving to Mozilla's later b2g branches. Code written for tvtools and apps should target that.
+- **Gaia** with a Panasonic system app, `smart-system.gaiamobile.org`. Its JS is unminified, so you can read how the TV behaves.
+- The firmware can't be booted in a VM: the kernel and drivers are built for the TV's MediaTek MT53xx board.
+
+To unpack the firmware yourself and see what's inside, read [docs/firmware.md](docs/firmware.md).
+
 ## Known limits
 
 - The TV refuses to install certified apps, or apps that ask for certified-only permissions.
-- Screenshots come back empty (fully transparent) on the VIERA CX. The TV doesn't let software read back the screen.
+- Screenshots come back empty on the VIERA CX ([#2](https://github.com/Smig0l/undead-fox/issues/2)).
 - Source for the TV setup steps: MDN's archived "How to connect WebIDE to TV (VIERA)" page, in [mdn/archived-content](https://github.com/mdn/archived-content) under `files/en-us/mozilla/firefox_os_for_tv/`.
