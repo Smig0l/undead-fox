@@ -29,7 +29,7 @@ From the CX750's firmware (update v3.252):
 - **FreeBSD 9.3 on 32-bit ARM**, not Android gonk like Mozilla's reference phones. Panasonic's hardware glue isn't in the public B2G source.
 - **Gecko 34.0** (`BuildID=20180822032054`), kept on 34 rather than moving to Mozilla's later b2g branches. Code written for tvtools and apps should target that.
 - **Gaia** with a Panasonic system app, `smart-system.gaiamobile.org`. Its JS is unminified, so you can read how the TV behaves.
-- The firmware can't be booted in a VM: the kernel and drivers are built for Panasonic's own chip.
+- The firmware can't be booted in a VM: the kernel and drivers are built for the TV's MediaTek MT5595 board.
 
 To unpack the firmware yourself and see what's inside, read [docs/firmware.md](docs/firmware.md).
 

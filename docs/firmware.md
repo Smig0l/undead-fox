@@ -54,6 +54,7 @@ The update only replaces the system. Your apps, settings and other user data liv
 ### Operating system
 
 - **FreeBSD 9.3 on 32-bit ARM.** Binaries are `ELF 32-bit ARM ... for FreeBSD 9.3`, with FreeBSD's loader `libexec/ld-elf.so.1`. This differs from Mozilla's reference Firefox OS devices, which run on Android's kernel ("gonk"). Panasonic's hardware glue isn't in the public B2G source.
+- **Chip: MediaTek MT5595.** Gecko's own build paths name the platform `GBL15MT5595`.
 - **Kernel** in `boot/kernel/kernel`: a Panasonic-specific image that starts with its boot arguments (`root=/dev/emmc8`, `mem=702M`, …).
 - **Storage** is eMMC split into many UFS partitions, listed in `etc/fstab` and mounted on demand under `/auto`.
 
@@ -67,9 +68,12 @@ All of it is in `usr/local/b2g/`:
 | `defaults/pref/b2g.js`, `greprefs.js` | Default prefs. Useful ones: `layers.composer2d.enabled = true` (hardware overlay compositing), `gfx.gralloc.enabled = false`, `devtools.debugger.forbid-certified-apps = true`. |
 | `modules/devtools/server/` | The remote-debugging server the TV runs, as readable JS. This is what tvtools talks to, so it's the reference for which actors and replies exist. |
 | `chrome/*.jar` | Gecko's chrome UI, including `content/shell.js`, the top-level B2G shell. |
-| `webapps/` | The preinstalled Gaia apps (below). |
+| `webapps/` | The core Gaia apps (below). |
+| `preinstall_apps/` | The 71 content apps: Netflix, YouTube, Apps Market and so on (see [Content apps](#content-apps)). |
+| `localappslist/` | Which content apps each country gets, by product ID. |
+| `components/Pana*.js` | Panasonic's own web APIs, such as `navigator.panaSystem` (see [Panasonic's private APIs](#panasonics-private-apis)). |
 
-### Preinstalled apps
+### Core Gaia apps
 
 Each folder in `usr/local/b2g/webapps/` holds a `manifest.webapp` and an `application.zip`. The JS is unminified Gaia code.
 
@@ -87,10 +91,43 @@ Useful files in the system app:
 - `js/browser_mixin.js` and `js/screenshot_service.js`: how the TV itself takes screenshots of apps.
 - `manifest.webapp`: the system app's permissions and its inter-app connections (`screenshot`, `foregroundapp` and others, most limited to certified apps).
 
+### Content apps
+
+`usr/local/b2g/preinstall_apps/` holds 71 apps, one folder each, named by a 16-digit **product ID** (Netflix is `0010000200000001`, YouTube `0070000200000001`, Apps Market `0387878700000102`). Each folder has a small `manifest.webapp` stub and the real app in `application.zip`. The real manifest inside the zip gives the app an origin of `app://<product ID>.myhomescreen.tv`.
+
+`localappslist/apps_list.dfl` lists which IDs each country gets: the UK gets BBC iPlayer, ITV Hub, All 4 and Freeview Play, Germany gets maxdome and WATCHEVER, and so on. TV features (Media Player, TV Guide, Recorded TV, Mirroring, USB Player, eManual) are content apps too.
+
+Most of them are thin. Some, like Netflix and YouTube, are a few KB of launcher code; others, like Apps Market and Browser, are full apps. Their manifests carry a `panasonic_extension` block with TV-only settings: whether the app can be removed or locked, an extra user-agent suffix, and the app's [DIAL](https://en.wikipedia.org/wiki/Discovery_and_Launch) name for launching it from a phone.
+
+**YouTube** (`0070000200000001`). The copy in the firmware is a placeholder: it shows "This App will be available soon" (text fetched from Panasonic's server, under `fxapp/data/youtube_comingsoon/`) and closes. Its manifest has `latest_check: true` and points to `fxapp/data/0070000200000001/application.zip` on Panasonic's server, so the real app is downloaded after setup. It is a `privileged` app with the `browser` permission and a full-screen `mozbrowser` iframe, so the real version most likely loads YouTube's TV web app in that frame. It registers for DIAL as `YouTube`, which is how casting from a phone starts it.
+
+**Netflix** (`0010000200000001`). Not a web app at all: its page calls `connect()` on an element with the path from `appinfo.json`, `/tmp/netflixd_sock`. That hands the screen to the native Netflix player (`usr/local/bin/netflixd`, with its files in `usr/local/netflix/`). The JS only shows a network error if that fails. Netflix can't be removed (`removable: false`).
+
+**Apps Market** (`0387878700000102`). Panasonic's app store, a privileged jQuery app (`market_plus.*.js`). It has two catalogs:
+
+- **Panasonic's own**, through `navigator.panaSystem.serverUrl` (the `mhc-*.myhomescreen.tv` servers listed in `usr/local/etc/server_url`). Installs go through the TV's native app sync: the market calls `apps-install-notify` and the TV downloads the package itself.
+- **Mozilla's Firefox Marketplace**, through `marketplace.firefox.com/api/v1/apps/search`. Apps from there install with the standard `navigator.mozApps.installPackage(manifestURL)` or `install(manifestURL)`. Mozilla has since retired the Marketplace, so this half is dead.
+
+Panasonic's servers still resolve (to AWS, eu-west-1), but their HTTPS certificates aren't trusted by standard certificate authorities, so they couldn't be checked from outside a TV.
+
+### Panasonic's private APIs
+
+Panasonic added its own APIs to Gecko, in `usr/local/b2g/components/`:
+
+| API | What it gives |
+|---|---|
+| `navigator.panaSystem.modeldata` | Model information. |
+| `navigator.panaSystem.serverUrl` | The TV's server URLs (from `usr/local/etc/server_url`). |
+| `navigator.panaSystem.tvstore` | TV settings, e.g. `tvstore.get('languageForTranslation')`. |
+| `navigator.panaUnixSocket` | Unix-domain sockets to native daemons. |
+| `navigator.panaInputDeviceSetting` | Input device settings. |
+
+They go with the **`pana-ext`** permission, which `modules/PermissionsTable.jsm` grants to `privileged` and `certified` apps only. Every content app above asks for it. Exactly which API checks it is compiled into `libxul.so`, so treat the gating as likely rather than confirmed. Our own apps are `privileged`, so in principle they could ask for it too; that hasn't been tried.
+
 ### Everything else
 
 `usr/local/` also holds Panasonic's native TV software outside Firefox OS: `bin/` (79 MB of native programs), `netflix/`, `emanual/` (the built-in manual), `minidom/`, `glisp/`, `freetime/`, `asr/` and others. These are not part of B2G and tvtools can't reach them.
 
 ## Can it run in a VM?
 
-No. The kernel and drivers are built for Panasonic's own chip, which QEMU doesn't emulate. A different FreeBSD kernel won't load Panasonic's drivers, and Gecko here depends on the TV's video hardware and overlay planes. For most questions, reading the rootfs is enough; to test behaviour, use the TV.
+No. The kernel and drivers are built for the TV's MediaTek MT5595 board, which QEMU doesn't emulate. A different FreeBSD kernel won't load Panasonic's drivers, and Gecko here depends on the TV's video hardware and overlay planes. For most questions, reading the rootfs is enough; to test behaviour, use the TV.
