@@ -99,7 +99,7 @@ Useful files in the system app:
 
 Most of them are thin. Some, like Netflix and YouTube, are a few KB of launcher code; others, like Apps Market and Browser, are full apps. Their manifests carry a `panasonic_extension` block with TV-only settings: whether the app can be removed or locked, an extra user-agent suffix, and the app's [DIAL](https://en.wikipedia.org/wiki/Discovery_and_Launch) name for launching it from a phone.
 
-**YouTube** (`0070000200000001`). The copy in the firmware is a placeholder: it shows "This App will be available soon" (text fetched from Panasonic's server, under `fxapp/data/youtube_comingsoon/`) and closes. Its manifest has `latest_check: true` and points to `fxapp/data/0070000200000001/application.zip` on Panasonic's server, so the real app is downloaded after setup. It is a `privileged` app with the `browser` permission and a full-screen `mozbrowser` iframe, so the real version most likely loads YouTube's TV web app in that frame. It registers for DIAL as `YouTube`, which is how casting from a phone starts it.
+**YouTube** (`0070000200000001`). The copy in the firmware is a placeholder: it shows "This App will be available soon" (text fetched from Panasonic's server, under `fxapp/data/youtube_comingsoon/`) and closes. Its manifest has `latest_check: true` and points to `fxapp/data/0070000200000001/application.zip` on Panasonic's server (see [Downloading apps](#downloading-apps-from-panasonics-server)), so the real app is downloaded after setup. It is a `privileged` app with the `browser` permission and a full-screen `mozbrowser` iframe, so the real version most likely loads YouTube's TV web app in that frame. It registers for DIAL as `YouTube`, which is how casting from a phone starts it.
 
 **Netflix** (`0010000200000001`). Not a web app at all: its page calls `connect()` on an element with the path from `appinfo.json`, `/tmp/netflixd_sock`. That hands the screen to the native Netflix player (`usr/local/bin/netflixd`, with its files in `usr/local/netflix/`). The JS only shows a network error if that fails. Netflix can't be removed (`removable: false`).
 
@@ -108,7 +108,33 @@ Most of them are thin. Some, like Netflix and YouTube, are a few KB of launcher 
 - **Panasonic's own**, through `navigator.panaSystem.serverUrl` (the `mhc-*.myhomescreen.tv` servers listed in `usr/local/etc/server_url`). Installs go through the TV's native app sync: the market calls `apps-install-notify` and the TV downloads the package itself.
 - **Mozilla's Firefox Marketplace**, through `marketplace.firefox.com/api/v1/apps/search`. Apps from there install with the standard `navigator.mozApps.installPackage(manifestURL)` or `install(manifestURL)`. Mozilla has since retired the Marketplace, so this half is dead.
 
-Panasonic's servers still resolve (to AWS, eu-west-1), but their HTTPS certificates aren't trusted by standard certificate authorities, so they couldn't be checked from outside a TV.
+### Downloading apps from Panasonic's server
+
+The TV fetches content apps and their updates from Panasonic's app server. `modules/Webapps.jsm` turns a relative `package_path` into a URL by putting the `mhc_xpana_https` server from `usr/local/etc/server_url` in front of it:
+
+```
+https://mhc-xpana-eu.myhomescreen.tv/fxapp/data/<product ID>/application.zip
+https://mhc-xpana-eu.myhomescreen.tv/fxapp/data/<product ID>/manifest.webapp
+```
+
+The second is the update manifest the TV checks for newer versions. `mhc-xpana-eu` is the EU server; other regions' firmware lists their own in `server_url`. The servers resolve (to AWS, eu-west-1), but their HTTPS certificates aren't signed by a public certificate authority.
+
+A plain request gets **`406 Not Acceptable`** from nginx. The TV adds headers of its own: for apps whose manifest has `allow_xpana_connection: true`, `Webapps.jsm` marks the request with `need_xpana_header`, and native code in `libxul.so` adds the headers. Their names and formats are in that binary:
+
+| Header | Format |
+|---|---|
+| `X-Pana-PF` | `MODEL_ID/<model ID> BOARD/<board> PRODUCT/<product> PF/<platform version> PLAYER/<Gecko version>`. The model ID has five parts, `%s-%s-%s-%s-%s`, built from the TV's `OUTER_MAKER_ID`, `OUTER_MODEL_ID`, `INNER_MAKER_ID`, `INNER_MODEL_ID` and `EXT_MODEL_ID`. |
+| `X-Pana-Devid` | `02000000000000000000` followed by the TV's 12-character `NET_DEVICE_ID` (its format suggests the MAC address). |
+| `X-Pana-DLGuide-Force` | Name only; its value isn't visible in the binary. |
+
+The binary also has fallback values for when the TV can't read its own:
+
+- `X-Pana-PF`: `MODEL_ID/19-05-19-02022200-00000040 BOARD/US08PRO PRODUCT/US08FHD PF/0.002 PLAYER/34.0a1`
+- `X-Pana-Devid`: `02000000000000000000ffffffffffff`
+
+The string `PanasonicDTV` sits next to them and is probably part of the User-Agent. Which of these the server checks hasn't been tested.
+
+To see your own TV's values, attach tvtools to **Apps Market** (privileged, and allowed to send these headers), open **Network**, browse the market on the TV and look at a request to `mhc-*.myhomescreen.tv`. Because the headers are added natively they may not show up there. Only use your own TV's values.
 
 ### Panasonic's private APIs
 
