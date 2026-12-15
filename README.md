@@ -31,7 +31,7 @@ From the CX750's firmware (update v3.252):
 - **Gaia** with a Panasonic system app, `smart-system.gaiamobile.org`. Its JS is unminified, so you can read how the TV behaves.
 - The firmware can't be booted in a VM: the kernel and drivers are built for Panasonic's own chip.
 
-To look inside yourself, download the update `.zip` for your model from Panasonic's support site and unpack its `SDDL.SEC` with [sddl_dec](https://github.com/theubusu/sddl_dec) (`sddl_dec SDDL.SEC out`). For 2015 sets the rootfs is `out/PEAKS/root.tgz`. Keep it to yourself: it's Panasonic's copyrighted software.
+To unpack the firmware yourself and see what's inside, read [docs/firmware.md](docs/firmware.md).
 
 ## Known limits
 
