@@ -54,7 +54,7 @@ The update only replaces the system. Your apps, settings and other user data liv
 ### Operating system
 
 - **FreeBSD 9.3 on 32-bit ARM.** Binaries are `ELF 32-bit ARM ... for FreeBSD 9.3`, with FreeBSD's loader `libexec/ld-elf.so.1`. This differs from Mozilla's reference Firefox OS devices, which run on Android's kernel ("gonk"). Panasonic's hardware glue isn't in the public B2G source.
-- **Chip: MediaTek MT5595.** Gecko's own build paths name the platform `GBL15MT5595`.
+- **Chip: MediaTek MT53xx family (build-tagged MT5595).** The kernel itself is the proof: its ARM driver tree is `sys/arm/mt53xx/…`, with MediaTek drivers compiled in (`mtk_msdc.c`, the `mtkhc` USB host controller, `[MTK]` error strings) and an **ARM Mali (Midgard) GPU** (`sys/arm/mt53xx/mali/.../gpu/arm/midgard/`). Every Gecko module also carries the build tag `GBL15MT5595` (`GBL` = global, `15` = 2015). Panasonic's own graphics layer sits on top as DirectFB with a `viera` backend (`libdirectfb_viera.so`). Note: a MediaTek TV SoC is not Android-only — here it runs FreeBSD + Firefox OS. The one `UniPhier` string in the rootfs (Panasonic's older chip brand) is just a joke left in the `netflixd` binary, `Do you believe in UniPhier ?`, not evidence of the hardware.
 - **Kernel** in `boot/kernel/kernel`: a Panasonic-specific image that starts with its boot arguments (`root=/dev/emmc8`, `mem=702M`, …).
 - **Storage** is eMMC split into many UFS partitions, listed in `etc/fstab` and mounted on demand under `/auto`.
 
@@ -188,4 +188,4 @@ There is **no** `sshd`, `telnetd`, `getty`, `dropbear` or `inetd` in the firmwar
 
 ## Can it run in a VM?
 
-No. The kernel and drivers are built for the TV's MediaTek MT5595 board, which QEMU doesn't emulate. A different FreeBSD kernel won't load Panasonic's drivers, and Gecko here depends on the TV's video hardware and overlay planes. For most questions, reading the rootfs is enough; to test behaviour, use the TV.
+No. The kernel and drivers are built for the TV's MediaTek MT53xx board, which QEMU doesn't emulate. A different FreeBSD kernel won't load Panasonic's drivers, and Gecko here depends on the TV's video hardware and overlay planes. For most questions, reading the rootfs is enough; to test behaviour, use the TV.
