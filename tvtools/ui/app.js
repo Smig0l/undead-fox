@@ -312,8 +312,11 @@ async function onNavigated(p) {
 }
 
 // Evaluate JS in the app and return the result as a plain string.
-async function evalStr(code, frameActor) {
-  const r = await rdp.request(S.console, 'evaluateJS', frameActor ? { text: code, frameActor } : { text: code });
+async function evalStr(code, frameActor) { return evalOn(S.console, code, frameActor); }
+
+// Same, but on any console actor (used to reach the system app or the chrome process).
+async function evalOn(consoleActor, code, frameActor) {
+  const r = await rdp.request(consoleActor, 'evaluateJS', frameActor ? { text: code, frameActor } : { text: code });
   if (r.exception !== undefined && r.exception !== null) {
     const ex = await rdp.fullString(r.exception);
     throw new Error(typeof ex === 'object' ? (r.exceptionMessage || gripText(ex)) : String(ex));
@@ -884,9 +887,17 @@ setPausedUI(false);
 
 /* ================= Screenshot ================= */
 
+// The device actor draws the chrome window with DRAWWINDOW_USE_WIDGET_LAYERS. On a TV with an
+// asynchronous compositor nothing is read back, so the canvas stays rgba(0,0,0,0) (see README).
+// So there are three ways to get a screen, and the Screenshot tab can try each one:
+//   device : the deviceActor, as before
+//   app    : iframe.getScreenshot() on the active app, evaluated in the system app
+//   chrome : drawWindow() without WIDGET_LAYERS, evaluated in a chrome-privileged console
+
 let shotTimer = null;
 let shotBusy = false;
 const shotInfo = (text, cls = 'dim') => { $('#shot-info').textContent = text; $('#shot-info').className = cls; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function shotViaDevice() {
   if (!S.device) throw new Error('no device actor on this runtime');
@@ -894,6 +905,79 @@ async function shotViaDevice() {
   const v = r.value !== undefined ? r.value : r.dataURL;
   return rdp.fullString(v);
 }
+
+// Runs inside the system app (plain ES5). Starts getScreenshot() on the active app's iframe and
+// stores the outcome in window.__tvtShot, because evaluateJS cannot wait for a DOMRequest.
+function appShotKick() {
+  window.__tvtShot = { state: 'pending' };
+  try {
+    var frames = document.getElementsByTagName('iframe'), best = null, i, n, r;
+    for (i = 0; i < frames.length; i++) {
+      if (typeof frames[i].getScreenshot !== 'function') continue;
+      r = frames[i].getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      for (n = frames[i]; n; n = n.parentNode) {
+        if (n.classList && n.classList.contains('active') && n.classList.contains('appWindow')) { best = frames[i]; break; }
+      }
+      if (best) break;
+    }
+    if (!best) throw new Error('no visible mozbrowser iframe with getScreenshot in the system app');
+    var req = best.getScreenshot(window.innerWidth, window.innerHeight, 'image/png');
+    req.onsuccess = function () {
+      var fr = new FileReader();
+      fr.onload = function () { window.__tvtShot = { state: 'ok', url: fr.result, from: String(best.src || best.getAttribute('src')) }; };
+      fr.onerror = function () { window.__tvtShot = { state: 'error', why: 'FileReader failed' }; };
+      fr.readAsDataURL(req.result);
+    };
+    req.onerror = function () { window.__tvtShot = { state: 'error', why: 'getScreenshot error: ' + (req.error && (req.error.name || req.error)) }; };
+  } catch (e) { window.__tvtShot = { state: 'error', why: String(e && e.message || e) }; }
+  return 'started';
+}
+
+// Runs in a chrome-privileged console. No WIDGET_LAYERS, so Gecko paints into the canvas itself.
+function chromeShotSource() {
+  var win = Components.classes['@mozilla.org/appshell/window-mediator;1']
+    .getService(Components.interfaces.nsIWindowMediator).getMostRecentWindow('navigator:browser');
+  if (!win) throw new Error('no chrome window');
+  var dpr = win.devicePixelRatio || 1, w = win.innerWidth, h = win.innerHeight;
+  var c = win.document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas');
+  c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+  var ctx = c.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.drawWindow(win, 0, 0, w, h, 'rgb(255,255,255)', ctx.DRAWWINDOW_DRAW_VIEW);
+  return c.toDataURL('image/png');
+}
+
+// Console of the system app, found from a fresh listTabs.
+async function systemConsole() {
+  const root = await rdp.request('root', 'listTabs');
+  const tab = (root.tabs || []).find((t) => /\/\/system\./.test(t.url || '') || /system\.gaiamobile/.test(t.url || ''));
+  if (!tab || !tab.consoleActor) throw new Error('the system app is not in the tab list');
+  return tab;
+}
+
+async function shotViaApp() {
+  const tab = await systemConsole();
+  const run = (code) => evalOn(tab.consoleActor, code);
+  try { await run('1'); } catch (e) { await rdp.request(tab.actor, 'attach').catch(() => {}); }
+  await run('(' + appShotKick.toString() + ')()');
+  for (let i = 0; i < 40; i++) {
+    await sleep(250);
+    const j = await run('JSON.stringify(window.__tvtShot||{})');
+    const st = JSON.parse(j);
+    if (st.state === 'ok') return st.url;
+    if (st.state === 'error') throw new Error(st.why);
+  }
+  throw new Error('getScreenshot did not answer within 10 s');
+}
+
+async function shotViaChrome() {
+  const target = S.root && (S.root.consoleActor);
+  if (!target) throw new Error('this runtime exposes no chrome console actor');
+  return evalOn(target, '(' + chromeShotSource.toString() + ')()');
+}
+
+const SHOT_METHODS = { device: shotViaDevice, app: shotViaApp, chrome: shotViaChrome };
 
 // Decode the PNG here and report what came back, so a blank result can be told
 // apart from a broken one.
@@ -922,23 +1006,57 @@ function inspectImage(url) {
   });
 }
 
+// Run one method and summarise it: { method, url, ok, usable, text }.
+async function tryShot(method) {
+  try {
+    const url = await SHOT_METHODS[method]();
+    const info = await inspectImage(url);
+    if (!info.ok) return { method, ok: false, usable: false, text: info.why };
+    const size = `${info.w}×${info.h}, ${Math.round(url.length / 1024)} kB`;
+    if (info.uniform) return { method, url, ok: true, usable: false, text: `${size}: one colour only (${info.color}), empty frame` };
+    return { method, url, ok: true, usable: true, text: size };
+  } catch (e) {
+    return { method, ok: false, usable: false, text: e.message };
+  }
+}
+
+function showShot(r) {
+  $('#shot-img').src = r.url;
+  $('#shot-save').href = r.url;
+  $('#shot-save').hidden = false;
+}
+
 async function takeShot() {
   if (shotBusy) return;
   shotBusy = true;
   try {
-    shotInfo('requesting screen from the TV…');
-    const url = await shotViaDevice();
-    const info = await inspectImage(url);
-    if (!info.ok) { shotInfo('✘ ' + info.why, 'st-err'); return; }
-    $('#shot-img').src = url;
-    $('#shot-save').href = url;
-    $('#shot-save').hidden = false;
-    const size = `${info.w}×${info.h}, ${Math.round(url.length / 1024)} kB`;
-    if (info.uniform) {
-      shotInfo(`⚠ ${size}: the whole image is one colour (${info.color}). The TV returned an empty frame.`, 'st-warn');
-    } else {
-      shotInfo(`✔ ${size}`);
+    const mode = $('#shot-mode').value;
+    if (mode === 'all') {
+      shotInfo('trying every method…');
+      const lines = [];
+      let first = null;
+      for (const m of Object.keys(SHOT_METHODS)) {
+        const r = await tryShot(m);
+        lines.push(`${r.usable ? '✔' : r.ok ? '⚠' : '✘'} ${m}: ${r.text}`);
+        if (r.url && (r.usable || !first)) first = r;
+        shotInfo(lines.join('\n'));
+      }
+      if (first) showShot(first);
+      return;
     }
+    const order = mode === 'auto' ? ['device', 'app', 'chrome'] : [mode];
+    const notes = [];
+    for (const m of order) {
+      shotInfo(`requesting screen from the TV (${m})…`);
+      const r = await tryShot(m);
+      if (r.url) showShot(r);
+      if (r.usable) {
+        shotInfo(`✔ ${m}: ${r.text}` + (notes.length ? '\n(earlier: ' + notes.join('; ') + ')' : ''));
+        return;
+      }
+      notes.push(`${m}: ${r.text}`);
+    }
+    shotInfo((mode === 'auto' ? '⚠ no method gave a usable image\n' : '⚠ ') + notes.join('\n'), 'st-warn');
   } catch (e) {
     if (shotTimer) { clearInterval(shotTimer); shotTimer = null; $('#shot-auto').checked = false; }
     shotInfo('✘ screenshot failed: ' + e.message, 'st-err');

@@ -17,13 +17,17 @@ Enter the TV's IP (port **52222**) and click **Connect**, then press **OK** on t
 | **Network** | Every request with status, type, size and time. Click a row for headers, request body and response body; images show as previews. |
 | **Request rules** | Block, delay or mock any XHR or fetch inside the app. Match by substring or `/regex/`; the rules are re-applied after reloads. |
 | **Debugger** | Sources, breakpoints (click a line number), pause, step over/in/out (F8/F10/F11), pause on exceptions, call stack, scopes. |
-| **Screenshot** | Grabs the TV screen, optionally every 2 s. Each shot reports its size and warns if the TV sent an empty, single-colour frame. |
+| **Screenshot** | Grabs the TV screen, optionally every 2 s. Each shot reports its size and warns if the TV sent an empty, single-colour frame. Three methods (device actor, `getScreenshot()` on the active app, chrome `drawWindow`); *auto* tries them in turn and *compare all methods* shows what each returns. |
 | **Protocol** | Every raw packet in both directions. You can also send packets by hand. |
 
 ## How it works
 
 The relay (`server.js`) only frames and forwards Firefox remote-debugging protocol packets. All the logic runs in the page (`ui/`), so the **Protocol** tab shows exactly what was said when something doesn't work.
 Elements and Request rules work by running small helpers inside the app (`ui/page.js`, plain ES5). They don't rely on the inspector protocol, which changed a lot between Gecko versions.
+
+## Empty screenshots
+
+On the VIERA the device actor returns a fully transparent frame (`rgba(0,0,0,0)`). In Gecko b2g44 the actor calls `drawWindow(..., USE_WIDGET_LAYERS)` on the chrome window; with an asynchronous compositor nothing is read back, and `DrawWindow` ignores the failure, so even the white background is never painted. The *app* method runs `getScreenshot()` in the app's own process instead. The *chrome* method needs a chrome console actor, which many runtimes don't expose. Video on a hardware overlay is not captured by any of them. The fallbacks are tested only against a fake TV so far.
 
 ## Limits
 
