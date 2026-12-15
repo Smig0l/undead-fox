@@ -896,6 +896,7 @@ setPausedUI(false);
 
 let shotTimer = null;
 let shotBusy = false;
+let shotPreferred = null; // method that last gave a usable image in auto mode
 const shotInfo = (text, cls = 'dim') => { $('#shot-info').textContent = text; $('#shot-info').className = cls; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -923,10 +924,13 @@ function appShotKick() {
       throw new Error('no active app with a getScreenshot-capable iframe');
     }
     var best = app.iframe;
-    var req = best.getScreenshot(window.innerWidth, window.innerHeight, 'image/png');
+    // Same call as Panasonic's screenshot_service.js (width, height; the default type is PNG).
+    // getActiveApp() falls back to the homescreen when no app is active, so say which it was.
+    var home = !!app.isHomescreen;
+    var req = best.getScreenshot(window.innerWidth, window.innerHeight);
     req.onsuccess = function () {
       var fr = new FileReader();
-      fr.onload = function () { window.__tvtShot = { state: 'ok', url: fr.result, from: String(best.src || best.getAttribute('src')) }; };
+      fr.onload = function () { window.__tvtShot = { state: 'ok', url: fr.result, home: home, from: String(best.src || best.getAttribute('src')) }; };
       fr.onerror = function () { window.__tvtShot = { state: 'error', why: 'FileReader failed' }; };
       fr.readAsDataURL(req.result);
     };
@@ -952,7 +956,7 @@ function chromeShotSource() {
 // Console of the system app, found from a fresh listTabs.
 async function systemConsole() {
   const root = await rdp.request('root', 'listTabs');
-  const tab = (root.tabs || []).find((t) => /\/\/system\./.test(t.url || '') || /system\.gaiamobile/.test(t.url || ''));
+  const tab = (root.tabs || []).find((t) => /system\.gaiamobile/.test(t.url || ''));
   if (!tab || !tab.consoleActor) throw new Error('the system app is not in the tab list');
   return tab;
 }
@@ -960,13 +964,20 @@ async function systemConsole() {
 async function shotViaApp() {
   const tab = await systemConsole();
   const run = (code) => evalOn(tab.consoleActor, code);
-  try { await run('1'); } catch (e) { await rdp.request(tab.actor, 'attach').catch(() => {}); }
+  try { await run('1'); } catch (e) {
+    await rdp.request(tab.actor, 'attach');
+    await run('1');
+  }
+  shotNotes.app = '';
   await run('(' + appShotKick.toString() + ')()');
   for (let i = 0; i < 40; i++) {
     await sleep(250);
     const j = await run('JSON.stringify(window.__tvtShot||{})');
     const st = JSON.parse(j);
-    if (st.state === 'ok') return st.url;
+    if (st.state === 'ok') {
+      shotNotes.app = st.home ? 'homescreen, no app is active' : '';
+      return st.url;
+    }
     if (st.state === 'error') throw new Error(st.why);
   }
   throw new Error('getScreenshot did not answer within 10 s');
@@ -978,6 +989,8 @@ async function shotViaChrome() {
   return evalOn(target, '(' + chromeShotSource.toString() + ')()');
 }
 
+// Extra per-method remark from the last run, shown next to the result.
+const shotNotes = {};
 const SHOT_METHODS = { device: shotViaDevice, app: shotViaApp, chrome: shotViaChrome };
 
 // Decode the PNG here and report what came back, so a blank result can be told
@@ -1015,7 +1028,7 @@ async function tryShot(method) {
     if (!info.ok) return { method, ok: false, usable: false, text: info.why };
     const size = `${info.w}×${info.h}, ${Math.round(url.length / 1024)} kB`;
     if (info.uniform) return { method, url, ok: true, usable: false, text: `${size}: one colour only (${info.color}), empty frame` };
-    return { method, url, ok: true, usable: true, text: size };
+    return { method, url, ok: true, usable: true, text: size + (shotNotes[method] ? ` (${shotNotes[method]})` : '') };
   } catch (e) {
     return { method, ok: false, usable: false, text: e.message };
   }
@@ -1045,18 +1058,30 @@ async function takeShot() {
       if (first) showShot(first);
       return;
     }
-    const order = mode === 'auto' ? ['device', 'app', 'chrome'] : [mode];
+    // auto: try the method that worked last time first, skip chrome when no chrome console exists.
+    const order = mode === 'auto'
+      ? ['device', 'app', 'chrome'].filter((m) => m !== 'chrome' || (S.root && S.root.consoleActor))
+      : [mode];
+    if (mode === 'auto' && shotPreferred && order.includes(shotPreferred)) {
+      order.splice(order.indexOf(shotPreferred), 1);
+      order.unshift(shotPreferred);
+    }
     const notes = [];
+    let fallback = null; // an unusable (blank) image, shown only if nothing better turns up
     for (const m of order) {
       shotInfo(`requesting screen from the TV (${m})…`);
       const r = await tryShot(m);
-      if (r.url) showShot(r);
+      if (r.url && !r.usable && !fallback) fallback = r;
       if (r.usable) {
+        showShot(r);
+        if (mode === 'auto') shotPreferred = m;
         shotInfo(`✔ ${m}: ${r.text}` + (notes.length ? '\n(earlier: ' + notes.join('; ') + ')' : ''));
         return;
       }
       notes.push(`${m}: ${r.text}`);
     }
+    if (mode === 'auto') shotPreferred = null;
+    if (fallback) showShot(fallback);
     shotInfo((mode === 'auto' ? '⚠ no method gave a usable image\n' : '⚠ ') + notes.join('\n'), 'st-warn');
   } catch (e) {
     if (shotTimer) { clearInterval(shotTimer); shotTimer = null; $('#shot-auto').checked = false; }
