@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TV Inspector</title>
+  <link rel="stylesheet" href="css/app.css">
+  <!-- Privileged apps have a strict CSP: no inline scripts, so everything lives in js/app.js -->
+  <script src="js/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>TV Inspector</h1>
+    <p class="hint">Arrow keys move between panels · press any remote button to see its key code · BACK closes the app</p>
+  </header>
+
+  <main>
+    <section class="panel" tabindex="0" id="panel-ua">
+      <h2>User agent &amp; device</h2>
+      <dl id="device"></dl>
+    </section>
+
+    <section class="panel" tabindex="0" id="panel-app">
+      <h2>App &amp; declared permissions</h2>
+      <dl id="app"></dl>
+      <ul id="perms" class="list"></ul>
+    </section>
+
+    <section class="panel" tabindex="0" id="panel-apis">
+      <h2>API availability</h2>
+      <ul id="apis" class="list"></ul>
+    </section>
+
+    <section class="panel" tabindex="0" id="panel-keys">
+      <h2>Remote key log</h2>
+      <ul id="keys" class="list"></ul>
+    </section>
+  </main>
+</body>
+</html>

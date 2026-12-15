@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>tvtools: Firefox OS TV devtools</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header id="bar">
+    <strong>tvtools</strong>
+    <input id="host" placeholder="TV IP, e.g. 192.168.1.50" size="18">
+    <input id="port" value="52222" size="6">
+    <button id="connect">Connect</button>
+    <span id="status" class="pill">disconnected</span>
+    <span id="target" class="pill dim">no target</span>
+    <span class="spacer"></span>
+    <button id="reload" disabled title="Reload the attached app">⟳ Reload app</button>
+  </header>
+
+  <nav id="tabs">
+    <button data-panel="apps" class="active">Apps</button>
+    <button data-panel="console">Console</button>
+    <button data-panel="elements">Elements</button>
+    <button data-panel="network">Network</button>
+    <button data-panel="debugger">Debugger</button>
+    <button data-panel="screen">Screenshot</button>
+    <button data-panel="protocol">Protocol</button>
+  </nav>
+
+  <main>
+    <!-- APPS -->
+    <section id="panel-apps" class="panel active">
+      <div class="cols">
+        <div class="col">
+          <h3>Install packaged app</h3>
+          <div class="row">
+            <input id="install-dir" placeholder="/path/to/app-folder (with manifest.webapp)" class="grow">
+            <button id="install">Install &amp; run</button>
+          </div>
+          <div id="install-status" class="dim"></div>
+
+          <h3>Apps <button id="refresh-apps" class="small">refresh</button></h3>
+          <table id="apps" class="grid"><thead><tr><th>Name</th><th>Type</th><th>Manifest URL</th><th></th></tr></thead><tbody></tbody></table>
+
+          <h3>Tabs <span class="dim">(desktop Firefox / browser runtimes)</span></h3>
+          <table id="tabs-list" class="grid"><thead><tr><th>Title</th><th>URL</th><th></th></tr></thead><tbody></tbody></table>
+        </div>
+        <div class="col narrow">
+          <h3>Device</h3>
+          <dl id="device" class="kv"></dl>
+        </div>
+      </div>
+    </section>
+
+    <!-- CONSOLE -->
+    <section id="panel-console" class="panel">
+      <div class="toolbar">
+        <button id="console-clear" class="small">clear</button>
+        <label><input type="checkbox" id="console-errors" checked> JS errors</label>
+        <label><input type="checkbox" id="console-logs" checked> console.*</label>
+        <span class="dim" id="paused-eval-hint"></span>
+      </div>
+      <div id="console-out" class="log"></div>
+      <div class="prompt">
+        <span>»</span>
+        <textarea id="console-in" rows="1" placeholder="JS to evaluate in the app (Enter runs, Shift+Enter new line, ↑/↓ history). $el = element selected in Elements"></textarea>
+      </div>
+    </section>
+
+    <!-- ELEMENTS -->
+    <section id="panel-elements" class="panel">
+      <div class="toolbar">
+        <button id="dom-refresh" class="small">refresh tree</button>
+        <button id="dom-focused" class="small">reveal focused element (remote navigation)</button>
+        <label><input type="checkbox" id="dom-hover" checked> highlight on hover</label>
+      </div>
+      <div class="cols fill">
+        <div id="dom-tree" class="col tree"></div>
+        <div id="dom-side" class="col narrow scroll"></div>
+      </div>
+    </section>
+
+    <!-- NETWORK -->
+    <section id="panel-network" class="panel">
+      <div class="toolbar">
+        <button id="net-clear" class="small">clear</button>
+        <input id="net-filter" placeholder="filter URL">
+        <label><input type="checkbox" id="net-bodies" checked> capture response bodies</label>
+      </div>
+      <div class="cols fill">
+        <div class="col scroll">
+          <table id="net" class="grid net"><thead><tr><th>Method</th><th>Status</th><th>URL</th><th>Type</th><th>Size</th><th>Time</th></tr></thead><tbody></tbody></table>
+        </div>
+        <div id="net-detail" class="col narrow scroll"></div>
+      </div>
+      <details id="rules-box" open>
+        <summary>Request rules: block, delay or mock XHR/fetch inside the app</summary>
+        <table id="rules" class="grid"><thead><tr><th>On</th><th>Method</th><th>URL contains (or /regex/)</th><th>Action</th><th>Status</th><th>Delay ms</th><th>Content-Type</th><th>Body</th><th></th></tr></thead><tbody></tbody></table>
+        <button id="rule-add" class="small">+ rule</button>
+        <button id="rules-apply" class="small">apply to app</button>
+        <span class="dim">Rules are re-applied automatically when the app reloads. They only affect XHR and fetch. Mocked requests show up in the console, not here.</span>
+      </details>
+    </section>
+
+    <!-- DEBUGGER -->
+    <section id="panel-debugger" class="panel">
+      <div class="toolbar">
+        <button id="dbg-resume" disabled title="Resume (F8)">▶ resume</button>
+        <button id="dbg-pause">⏸ pause</button>
+        <button id="dbg-over" disabled title="Step over (F10)">step over</button>
+        <button id="dbg-in" disabled title="Step in (F11)">step in</button>
+        <button id="dbg-out" disabled title="Step out (Shift+F11)">step out</button>
+        <label><input type="checkbox" id="dbg-exc"> pause on exceptions</label>
+        <span id="dbg-state" class="pill dim">running</span>
+      </div>
+      <div class="cols fill">
+        <div class="col sources scroll"><h4>Sources</h4><ul id="dbg-sources"></ul></div>
+        <div class="col code scroll"><pre id="dbg-code"></pre></div>
+        <div class="col narrow scroll">
+          <h4>Breakpoints</h4><ul id="dbg-bps"></ul>
+          <h4>Call stack</h4><ul id="dbg-stack"></ul>
+          <h4>Scopes</h4><div id="dbg-scopes"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREENSHOT -->
+    <section id="panel-screen" class="panel">
+      <div class="toolbar">
+        <button id="shot">Take screenshot</button>
+        <label><input type="checkbox" id="shot-auto"> refresh every 2s</label>
+        <a id="shot-save" download="tv.png" hidden>save png</a>
+      </div>
+      <div id="shot-info" class="dim"></div>
+      <div class="scroll fill"><img id="shot-img" alt=""></div>
+    </section>
+
+    <!-- PROTOCOL -->
+    <section id="panel-protocol" class="panel">
+      <div class="toolbar">
+        <button id="proto-clear" class="small">clear</button>
+        <label><input type="checkbox" id="proto-on" checked> record</label>
+        <input id="proto-filter" placeholder="filter (actor or type)">
+      </div>
+      <div id="proto-out" class="log mono"></div>
+      <div class="prompt">
+        <span>⇢</span>
+        <textarea id="proto-in" rows="2" placeholder='Raw packet, e.g. {"to":"root","type":"listTabs"}  (Ctrl+Enter sends)'></textarea>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

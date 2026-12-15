@@ -1,0 +1,26 @@
+{
+  "name": "TV Inspector",
+  "description": "Shows the user agent, declared permissions and available APIs on a Firefox OS TV.",
+  "version": "1.0.0",
+  "launch_path": "/index.html",
+  "type": "privileged",
+  "icons": {
+    "60": "/icons/icon60.png",
+    "128": "/icons/icon128.png",
+    "256": "/icons/icon256.png"
+  },
+  "developer": {
+    "name": "Me",
+    "url": "http://localhost/"
+  },
+  "permissions": {
+    "systemXHR": { "description": "Test cross-origin XHR without CORS" },
+    "tcp-socket": { "description": "Test raw TCP sockets" },
+    "desktop-notification": { "description": "Test notifications" },
+    "alarms": { "description": "Test the Alarm API" },
+    "browser": { "description": "Test <iframe mozbrowser>" }
+  },
+  "orientation": "landscape",
+  "fullscreen": "true",
+  "default_locale": "en"
+}

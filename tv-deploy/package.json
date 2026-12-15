@@ -1,0 +1,10 @@
+{
+  "name": "tv-deploy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Install, launch and tail logs of a packaged Firefox OS app on a Panasonic VIERA TV, without WebIDE",
+  "bin": { "tv-deploy": "deploy.js" },
+  "dependencies": {
+    "firefox-client": "0.3.0"
+  }
+}
