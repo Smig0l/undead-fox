@@ -50,6 +50,19 @@ function zipApp(dir) {
   return out;
 }
 
+// Gecko registers a privileged or certified app that declares its own
+// `origin` under that origin, not under app://<id>.
+function manifestURLFor(dir, appId) {
+  var manifest = {};
+  try {
+    manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.webapp'), 'utf8').replace(/^\uFEFF/, ''));
+  } catch (e) {
+    die('manifest.webapp is not valid JSON', e);
+  }
+  var custom = manifest.origin && (manifest.type === 'privileged' || manifest.type === 'certified');
+  return (custom ? manifest.origin.replace(/\/+$/, '') : 'app://' + appId) + '/manifest.webapp';
+}
+
 function fmt(v) {
   if (v === null || typeof v !== 'object') { return String(v); }
   return '[' + (v.class || 'object') + ']';
@@ -89,7 +102,7 @@ client.connect(PORT, host, function (err) {
     var dir = path.resolve(args[1] || '.');
     // Stable id per folder, so re-deploying replaces the previous install.
     var appId = path.basename(dir).toLowerCase().replace(/[^a-z0-9-]/g, '-') + '.dev';
-    var manifestURL = 'app://' + appId + '/manifest.webapp';
+    var manifestURL = manifestURLFor(dir, appId);
     var zip = zipApp(dir);
 
     console.log('→ uploading ' + path.basename(dir) + ' (' + fs.statSync(zip).size + ' bytes) as ' + appId + '…');

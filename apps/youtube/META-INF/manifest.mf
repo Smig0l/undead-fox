@@ -1,0 +1,26 @@
+Manifest-Version: 1.0
+
+Name: icon.png
+Digest-Algorithms: MD5 SHA1
+MD5-Digest: gXNHlDYE62kw29kARxIzDg==
+SHA1-Digest: fBHLkEWfiO1hYFSiWduiLSaQ+r0=
+
+Name: index.html
+Digest-Algorithms: MD5 SHA1
+MD5-Digest: 0DK9OEa4z/Slh6DrQ6YJ3A==
+SHA1-Digest: EMgHvln/6xCxelFTNcBQtR3oKRw=
+
+Name: manifest.webapp
+Digest-Algorithms: MD5 SHA1
+MD5-Digest: Y6wWVkRCLm8njAU2kr3iDA==
+SHA1-Digest: 4Gmv0lhnBep5LVBoTtJgpIqkjiU=
+
+Name: js/main.js
+Digest-Algorithms: MD5 SHA1
+MD5-Digest: dJsN1G0DOvSkm/E/taF9hA==
+SHA1-Digest: ghTYXNclF82xAO6+25yGxcr4XRM=
+
+Name: META-INF/ids.json
+Digest-Algorithms: MD5 SHA1
+MD5-Digest: NW2kho8+r+gZQjbPUWf/XA==
+SHA1-Digest: HyY1cE4iXIINetk6zhlONYymkA8=
