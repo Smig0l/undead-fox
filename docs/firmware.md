@@ -2,8 +2,6 @@
 
 Panasonic publishes firmware updates for its TVs as plain downloads. Unpacking one gives you the TV's root filesystem, so you can read what the TV actually runs instead of guessing. Everything below comes from the **TX-xxCX750E** update **v3.252** (`P153_3252_N025.zip`); other 2015 CX/CR sets should look much the same.
 
-The firmware is Panasonic's copyrighted software. Unpack it for your own reference and don't commit or share the files.
-
 ## Unpacking it
 
 You need Rust (`cargo`) and about 1 GB of free disk.

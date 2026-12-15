@@ -7,6 +7,7 @@ Tools and apps for developing on Firefox OS TVs (Panasonic VIERA CX/CR series, m
 | [tvtools/](tvtools/) | Browser-based devtools that replace WebIDE: install apps, console, elements, network and request rules, debugger, and the raw protocol. No old Firefox needed; zero dependencies. |
 | [tv-deploy/](tv-deploy/) | Command-line install, launch and log streaming, built on Mozilla's old `firefox-client` library. |
 | [apps/tv-inspector/](apps/tv-inspector/) | Example app: shows the user agent, declared permissions, available APIs and remote key codes. |
+| [apps/youtube/](apps/youtube/) | Panasonic's YouTube app as shipped in the CX750 firmware v3.252, unmodified: the "This App will be available soon" placeholder (see [docs/firmware.md](docs/firmware.md#content-apps)). |
 
 ## Quick start
 

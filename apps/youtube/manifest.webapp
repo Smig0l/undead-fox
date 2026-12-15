@@ -1,0 +1,74 @@
+{
+  "name": "YouTube",
+  "description": "YouTube",
+  "version": "4",
+  "type": "privileged",
+  "launch_path": "/index.html",
+  "icons": {
+    "336": "/icon.png"
+  },
+  "permissions": {
+    "systemXHR":{},
+    "browser":{},
+    "pana-ext":{},
+    "device-storage:tmp":{ "access": "readwrite" }
+  },
+  "developer": {
+    "name": "YouTube"
+  },
+  "default_locale": "en-GB",
+  "locales": {
+    "en-GB": {
+      "name":"YouTube",
+      "description": "YouTube",
+      "developer": {
+        "name":"YouTube"
+      }
+    },
+    "en-US": {
+      "name":"YouTube",
+      "description": "YouTube",
+      "developer": {
+        "name":"YouTube"
+      }
+    },
+    "ja-JP": {
+      "name":"YouTube",
+      "description": "YouTube",
+      "developer": {
+        "name":"YouTube"
+      }
+    }
+  },
+  "origin": "app://0070000200000001.myhomescreen.tv",
+  "activities": {
+    "pana_apps_launch":{
+      "href": "/index.html",
+      "filters":{
+        "productid": "0070000200000001"
+      }
+    }
+  },
+  "panasonic_extension" : {
+    "productid": "0070000200000001",
+    "disclaimer": true,
+    "latest_check": true,
+    "restricted": false,
+    "lockable": true,
+    "removable": true,
+    "resumable": true,
+    "allow_xpana_connection": true,
+    "dial_protocol" : {
+      "dial_name": "YouTube",
+      "dial_allow_stop": true,
+      "dial_state_recognizable": true,
+      "dial_extension": "http://www.youtube.com/dial",
+      "arg_type": "json"
+    },
+    "performance_memory": true,
+    "additional_user_agent" : {
+      "mode": "tail",
+      "value": "Viera DTV/${FWVER} (Panasonic, ${MODEL}, ${CONNTYPE})"
+    } 
+  }
+}
