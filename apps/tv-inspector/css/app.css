@@ -26,21 +26,32 @@ h1 {
 }
 
 main {
+  /* Four columns, filled top to bottom in document order: device + app,
+     APIs (full height), Panasonic + launcher, key log (full height).
+     Flexbox, not grid: Gecko 34 has no CSS grid. */
   display: flex;
-  padding: 20px 30px;
+  flex-direction: column;
+  flex-wrap: wrap;
+  padding: 12px 30px;
   height: calc(100% - 140px);
   box-sizing: border-box;
 }
 
 .panel {
-  flex: 1;
-  margin: 0 10px;
+  width: calc(25% - 20px);
+  height: calc(50% - 20px);
+  margin: 10px;
+  box-sizing: border-box;
   padding: 16px 20px;
   background: #1d1d1d;
   border: 4px solid transparent;
   border-radius: 8px;
   overflow: hidden;
   outline: none;
+}
+
+#panel-apis, #panel-keys {
+  height: calc(100% - 20px);
 }
 
 .panel:focus {
@@ -82,3 +93,13 @@ dd {
 .yes::before { content: "\2714  "; color: #5c5; }
 .no::before  { content: "\2718  "; color: #d55; }
 .info::before { content: "\2022  "; color: #888; }
+.sel { color: #111; background: #ff8a00; border-radius: 4px; }
+.sel::before { content: "\25B6  "; }
+
+/* The API list (~33 lines) and device details must fit a panel on a 1080p screen. */
+#apis li { font-size: 18px; padding: 2px 0; }
+#device dt { margin-top: 6px; }
+#device dd, #pana dd { font-size: 18px; }
+/* The device panel has more to show than the app panel below it. */
+#panel-ua { height: calc(60% - 20px); }
+#panel-app { height: calc(40% - 20px); }

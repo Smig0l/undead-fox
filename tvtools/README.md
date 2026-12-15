@@ -29,5 +29,6 @@ Elements and Request rules work by running small helpers inside the app (`ui/pag
 
 - Request rules only cover XHR and fetch made after the rules are injected. That rules out requests during the app's first load before attaching, and images, CSS and iframes. To catch those, use a real HTTP proxy.
 - Every new connection triggers the OK prompt on the TV.
+- On the VIERA the debugger only reaches apps you installed yourself: built-in apps (YouTube, Netflix, Apps Market, the system app) are hidden and can't be attached to. tvtools explains this and other refusals when they happen.
 - Screenshots from the device actor are empty on the VIERA CX; whether the other methods work is still open ([#2](https://github.com/Smig0l/undead-fox/issues/2)).
 - Built against the protocol as Gecko ~32–45 spoke it. The relay and page helpers have been tested here, but **not yet against a real VIERA**. If a panel misbehaves, check the Protocol tab: there are fallbacks for the older breakpoint and source APIs, but a reply shape may still differ.

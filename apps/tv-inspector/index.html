@@ -11,7 +11,7 @@
 <body>
   <header>
     <h1>TV Inspector</h1>
-    <p class="hint">Arrow keys move between panels · press any remote button to see its key code · BACK closes the app</p>
+    <p class="hint">Left/right move between panels · up/down and OK pick an app in the launcher · BACK closes the app</p>
   </header>
 
   <main>
@@ -29,6 +29,17 @@
     <section class="panel" tabindex="0" id="panel-apis">
       <h2>API availability</h2>
       <ul id="apis" class="list"></ul>
+    </section>
+
+    <section class="panel" tabindex="0" id="panel-pana">
+      <h2>Panasonic</h2>
+      <dl id="pana"></dl>
+    </section>
+
+    <section class="panel" tabindex="0" id="panel-launch">
+      <h2>Launch a built-in app</h2>
+      <ul id="launch" class="list"></ul>
+      <p id="launch-status" class="hint"></p>
     </section>
 
     <section class="panel" tabindex="0" id="panel-keys">

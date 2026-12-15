@@ -4,10 +4,12 @@ A small packaged app that shows:
 
 - **User agent and device details**: UA string, screen, devicePixelRatio, language
 - **App info and declared permissions**: read from `navigator.mozApps.getSelf()`
-- **API availability**: which Firefox OS and web APIs are exposed. Many FxOS APIs only appear when permission has been granted, so this also shows which permissions you actually got.
+- **API availability**: which Firefox OS and web APIs are exposed. Many FxOS APIs only appear when permission has been granted, so this also shows which permissions you actually got. Includes Panasonic's own APIs (`navigator.panaSystem`, `panaUnixSocket`, `panaInputDeviceSetting`).
+- **Panasonic**: if `navigator.panaSystem` is exposed, the TV's model data, its app-server URLs and a few TV settings. It normally isn't: those APIs need the `pana-ext` permission, and the TV refuses to install sideloaded apps that ask for it, so this app doesn't declare it.
+- **Launch a built-in app**: starts Netflix, YouTube, Apps Market, Browser, Media Player and others by their product ID, with the `pana_apps_launch` web activity the TV's own system app uses. Apps not offered in your country won't start.
 - **Remote key log**: press any remote button to see its `key` and `keyCode`
 
-Left and right on the remote move between panels. BACK closes the app.
+Left and right on the remote move between panels. In the launcher, up and down pick an app and OK starts it. BACK closes the app.
 
 ## 1. Prepare the TV
 

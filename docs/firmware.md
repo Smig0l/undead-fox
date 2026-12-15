@@ -66,7 +66,7 @@ All of it is in `usr/local/b2g/`:
 |---|---|
 | `b2g`, `libxul.so` | Gecko itself. `platform.ini` says **Gecko 34.0**, `BuildID=20180822032054`: Panasonic kept maintaining Gecko 34 until at least 2018. |
 | `defaults/pref/b2g.js`, `greprefs.js` | Default prefs. Useful ones: `layers.composer2d.enabled = true` (hardware overlay compositing), `gfx.gralloc.enabled = false`, `devtools.debugger.forbid-certified-apps = true`. |
-| `modules/devtools/server/` | The remote-debugging server the TV runs, as readable JS. This is what tvtools talks to, so it's the reference for which actors and replies exist. |
+| `modules/devtools/server/` | The remote-debugging server the TV runs, as readable JS. This is what tvtools talks to, so it's the reference for which actors and replies exist. Panasonic patched it: see [What the debugger can reach](#what-the-debugger-can-reach). |
 | `chrome/*.jar` | Gecko's chrome UI, including `content/shell.js`, the top-level B2G shell. |
 | `webapps/` | The core Gaia apps (below). |
 | `preinstall_apps/` | The 71 content apps: Netflix, YouTube, Apps Market and so on (see [Content apps](#content-apps)). |
@@ -134,7 +134,7 @@ The binary also has fallback values for when the TV can't read its own:
 
 The string `PanasonicDTV` sits next to them and is probably part of the User-Agent. Which of these the server checks hasn't been tested.
 
-To see your own TV's values, attach tvtools to **Apps Market** (privileged, and allowed to send these headers), open **Network**, browse the market on the TV and look at a request to `mhc-*.myhomescreen.tv`. Because the headers are added natively they may not show up there. Only use your own TV's values.
+The debugger can't attach to Apps Market or any other built-in app (see [What the debugger can reach](#what-the-debugger-can-reach)), so tvtools can't show these headers. The only way to see your TV's own values is to capture its traffic, and that traffic is HTTPS. Only use your own TV's values.
 
 ### Panasonic's private APIs
 
@@ -148,7 +148,16 @@ Panasonic added its own APIs to Gecko, in `usr/local/b2g/components/`:
 | `navigator.panaUnixSocket` | Unix-domain sockets to native daemons. |
 | `navigator.panaInputDeviceSetting` | Input device settings. |
 
-They go with the **`pana-ext`** permission, which `modules/PermissionsTable.jsm` grants to `privileged` and `certified` apps only. Every content app above asks for it. Exactly which API checks it is compiled into `libxul.so`, so treat the gating as likely rather than confirmed. Our own apps are `privileged`, so in principle they could ask for it too; that hasn't been tried.
+They go with the **`pana-ext`** permission, which `modules/PermissionsTable.jsm` grants to `privileged` and `certified` apps only. Every content app above asks for it. Exactly which API checks it is compiled into `libxul.so`, so treat the gating as likely rather than confirmed. A sideloaded app can't have it: the TV's debugger refuses to install any app that asks for `pana-ext` (see below).
+
+### What the debugger can reach
+
+Panasonic changed the debugger's webapps actor (`modules/devtools/server/actors/webapps.js`) so that, with `devtools.debugger.forbid-certified-apps = true` as shipped:
+
+- **It only sees apps you installed yourself.** `getAll` and `listRunningApps` filter out every app that wasn't sideloaded, and `getAppActor` answers `appNotFound` for them, even when they are running. So YouTube, Netflix, Apps Market, the home screen and the system app can't be listed, attached to or debugged.
+- **It refuses to install some apps.** Certified apps get `Certified app is forbidden`. Apps that ask for any of `embed-apps`, `engineering-mode`, `embed-widgets` (from the `devtools.apps.forbidden-permissions` pref) or **`pana-ext`** (added by Panasonic's patch) get `Installing apps with any of these permissions is forbidden`.
+
+So a sideloaded app can be `privileged`, but can't use Panasonic's private APIs.
 
 ### Everything else
 

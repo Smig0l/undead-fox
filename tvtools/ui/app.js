@@ -161,7 +161,7 @@ $('#refresh-apps').addEventListener('click', refreshApps);
 
 async function uninstall(manifestURL, name) {
   if (!confirm('Uninstall ' + name + ' from the TV?')) return;
-  try { await rdp.request(S.webapps, 'uninstall', { manifestURL }); } catch (e) { alert(e.message); }
+  try { await rdp.request(S.webapps, 'uninstall', { manifestURL }); } catch (e) { alert(e.message + explainRefusal(e.message)); }
   refreshApps();
 }
 
@@ -176,8 +176,29 @@ function renderTabsList(tabs) {
   }
 }
 
+// The TV's debugger refuses some things with errors that don't say why
+// (getAppActor even answers 'appNotFound' for an app that is running). These
+// are the refusals the VIERA firmware's webapps actor can give; see docs/firmware.md.
+function explainRefusal(msg) {
+  if (/appNotFound/.test(msg)) {
+    return ' — the TV only lets the debugger reach apps you installed yourself. Built-in apps ' +
+      '(YouTube, Netflix, Apps Market, the system app…) are hidden from it. If this is your app, it may still be starting.';
+  }
+  if (/Certified app is forbidden/i.test(msg)) {
+    return ' — the TV refuses to install certified apps. Use "type": "privileged" or leave type out.';
+  }
+  if (/permissions is forbidden/i.test(msg)) {
+    return ' — the TV refuses apps that ask for embed-apps, engineering-mode, embed-widgets or pana-ext. ' +
+      'Remove those from the manifest.';
+  }
+  if (/\bforbidden\b/.test(msg)) {
+    return ' — the TV only lets the debugger manage apps you installed yourself.';
+  }
+  return '';
+}
+
 async function launchAndAttach(manifestURL, name) {
-  try { await rdp.request(S.webapps, 'launch', { manifestURL }); } catch (e) { alert('launch failed: ' + e.message); return; }
+  try { await rdp.request(S.webapps, 'launch', { manifestURL }); } catch (e) { alert('launch failed: ' + e.message + explainRefusal(e.message)); return; }
   await attachApp(manifestURL, name, 10);
 }
 
@@ -191,7 +212,7 @@ async function attachApp(manifestURL, name, retries = 0) {
       refreshApps();
       return;
     } catch (e) {
-      if (i >= retries) { alert('attach failed: ' + e.message); return; }
+      if (i >= retries) { alert('attach failed: ' + e.message + explainRefusal(e.message)); return; }
       await new Promise((res) => setTimeout(res, 700));
     }
   }
@@ -228,7 +249,8 @@ $('#install').addEventListener('click', async () => {
     await launchAndAttach(manifestURL, appId);
     st.textContent = '✔ installed and attached: ' + manifestURL;
   } catch (e) {
-    st.textContent = '✘ ' + e.message + (/denied|certified|permission/i.test(e.message) ? ' (certified app or disallowed permission?)' : '');
+    st.textContent = '✘ ' + e.message + (explainRefusal(e.message) ||
+      (/denied|certified|permission/i.test(e.message) ? ' (certified app or disallowed permission?)' : ''));
   }
 });
 
