@@ -888,7 +888,7 @@ setPausedUI(false);
 /* ================= Screenshot ================= */
 
 // The device actor draws the chrome window with DRAWWINDOW_USE_WIDGET_LAYERS. On a TV with an
-// asynchronous compositor nothing is read back, so the canvas stays rgba(0,0,0,0) (see README).
+// asynchronous compositor nothing is read back, so the canvas stays rgba(0,0,0,0) (see issue #2).
 // So there are three ways to get a screen, and the Screenshot tab can try each one:
 //   device : the deviceActor, as before
 //   app    : iframe.getScreenshot() on the active app, evaluated in the system app
@@ -911,7 +911,7 @@ async function shotViaDevice() {
 // stores the outcome in window.__tvtShot, because evaluateJS cannot wait for a DOMRequest.
 // Uses the same lookup Gaia's own system app uses internally (js/screenshot_service.js
 // and js/app_window_manager.js in smart-system.gaiamobile.org, confirmed by unpacking the
-// CX750's own firmware - see tvtools/README.md): AppWindowManager.getActiveApp().iframe,
+// CX750's own firmware - see issue #2): AppWindowManager.getActiveApp().iframe,
 // rather than guessing at DOM structure.
 function appShotKick() {
   window.__tvtShot = { state: 'pending' };
