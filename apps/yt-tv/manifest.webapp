@@ -1,0 +1,19 @@
+{
+  "name": "YT TV (custom)",
+  "description": "YouTube's TV site through a small proxy inside the app, with ads filtered out. Unofficial.",
+  "version": "0.1.0",
+  "type": "privileged",
+  "launch_path": "/index.html",
+  "icons": {
+    "128": "/icons/icon128.png",
+    "256": "/icons/icon256.png"
+  },
+  "developer": { "name": "undead-fox" },
+  "permissions": {
+    "browser": { "description": "Show YouTube's TV site in a full-screen frame" },
+    "tcp-socket": { "description": "Run the local proxy and connect it to YouTube" }
+  },
+  "orientation": "landscape",
+  "fullscreen": "true",
+  "default_locale": "en"
+}

@@ -8,6 +8,7 @@ Tools and apps for developing on Firefox OS TVs (Panasonic VIERA CX/CR series, m
 | [tv-deploy/](tv-deploy/) | Command-line install, launch and log streaming, built on Mozilla's old `firefox-client` library. |
 | [apps/tv-inspector/](apps/tv-inspector/) | Example app: shows the user agent, declared permissions, available APIs and remote key codes. |
 | [apps/youtube/](apps/youtube/) | Panasonic's YouTube app as shipped in the CX750 firmware v3.252, unmodified, with its update files: the "This App will be available soon" placeholder. See its [README](apps/youtube/README.md). |
+| [apps/yt-tv/](apps/yt-tv/) | Experimental YouTube app: loads YouTube's TV site through a proxy inside the app and filters out ads. GPL-3.0. See its [README](apps/yt-tv/README.md). |
 
 ## Quick start
 
