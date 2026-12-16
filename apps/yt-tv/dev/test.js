@@ -44,8 +44,10 @@ function take(buffer, from, length) { return proxy.toText(new Uint8Array(buffer,
 function run(request, answer, host) {
   var out = { sent: '', got: '', target: null };
   var client = { host: host || '127.0.0.1', close: function () {}, send: function (b, from, n) { out.got += take(b, from, n); return false; } };
+  out.logs = [];
   var handle = proxy.create({
     userAgent: 'UA Viera DTV/3.252', origin: ORIGIN, mods: 'MODS',
+    log: function (t) { out.logs.push(t); },
     connect: function (h) {
       out.target = h;
       var up = { close: function () {},
@@ -93,5 +95,11 @@ r = run(get('/tv'), '', '192.168.1.50');
 assert(r.got === '' && r.target === null);
 r = run('GET /tv HTTP/1.1\r\nHost: evil.test\r\n\r\n', '');
 assert(/^HTTP\/1\.1 403/.test(r.got) && r.target === null);
+
+// Lines from the page: written to the log as one line, never forwarded.
+var line = unescape(encodeURIComponent('video error code=3 \u00e8\nnext'));
+r = run('POST /__yt/log HTTP/1.1\r\nHost: 127.0.0.1:8123\r\nContent-Length: ' + line.length + '\r\n\r\n' + line, '');
+assert(/^HTTP\/1\.1 204/.test(r.got) && r.target === null);
+assert.deepStrictEqual(r.logs, ['page: video error code=3 \u00e8 next']);
 
 console.log('all tests passed');

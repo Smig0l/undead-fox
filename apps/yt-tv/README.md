@@ -33,7 +33,9 @@ Video goes through the proxy as well, because YouTube's video servers refuse req
 
 `RULES` in `js/mods.js` lists paths to remove, in uBlock Origin's syntax: `[]` is every array item, and `[-]` drops the items that match. They run on everything the page passes to `JSON.parse`, and cover video ads, ad tiles and banners, and ads in Shorts. Sponsored segments inside videos aren't handled yet (see [To do](#to-do)).
 
-To see what was removed, run `__ytmods` in the console of the YouTube page.
+Each removal is written to the app's log as `page: removed ad: <rule>` (see [Logs](#logs)). `__ytmods` in the YouTube page's console also counts them.
+
+Some videos get their ads stitched into the video stream by YouTube's servers (SABR with `adBreakHeartbeatParams` in the player response, and no `adPlacements`). The filter can't remove those, because they never pass through `JSON.parse`.
 
 ## Running it
 
@@ -52,9 +54,26 @@ node deploy.js <TV-IP> ../apps/yt-tv --logs
 node deploy.js <TV-IP> --uninstall yt-tv.dev      # to remove it
 ```
 
+## Logs
+
+`node deploy.js <TV-IP> ../apps/yt-tv --logs` shows the app's log. The TV's debugger can't see the YouTube page's console, so `js/mods.js` sends its lines to the proxy (`POST /__yt/log`), which logs them with a `page:` prefix.
+
+| Line | Meaning |
+|---|---|
+| `yt-tv: 200 POST rr1---….googlevideo.com/videoplayback` | A request through the proxy. |
+| `yt-tv: page: removed ad: …` | The filter removed an ad. |
+| `yt-tv: page: page error: …` | An uncaught error in YouTube's page. |
+| `yt-tv: page: video loadstart/loadedmetadata/error code=N/…` | Player events, with time, size and buffered range. |
+| `yt-tv: page: MediaSource addSourceBuffer <type>`, `SourceBuffer … threw …` | Video formats as the player sets them up, and failed appends. A new type in the middle of a video points to an ad switching format. |
+| `yt-tv: page: page called window.close()` | YouTube closed itself; the app closes with it. |
+| `yt-tv: frame: error type=fatal` | The YouTube frame's process crashed. |
+
+If the app vanishes with none of the last two, the whole app process died (the frame most likely shares it): the last `page:` lines show what was happening.
+
 ## To do
 
-- [ ] **Log removed ads.** Write a line to the app's console each time the filter removes something, to confirm it works on the TV. The count is only in `__ytmods` now, inside YouTube's page, where the TV's debugger log can't see it.
+- [x] **Log removed ads**, errors and player events (see [Logs](#logs)).
+- [ ] **Ads stitched into the stream.** Find out how the player crashes on them (the logs above), then skip them.
 - [ ] **SponsorBlock.** Skip sponsored segments inside videos, starting with the `sponsor` category. Its API (`sponsor.ajay.app`) accepts requests from any origin, so it doesn't need the proxy. TizenTube's `sponsorblock.js` is a good reference.
 
 ## Quirks of the TV's mozTCPSocket

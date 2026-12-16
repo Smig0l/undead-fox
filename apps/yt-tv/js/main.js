@@ -43,11 +43,24 @@
     frame = document.createElement('iframe');
     frame.setAttribute('mozbrowser', 'true');
     frame.setAttribute('mozallowfullscreen', 'true');
-    frame.addEventListener('mozbrowserloadend', function () { if (frame) { frame.focus(); } });
+    frame.addEventListener('mozbrowserloadstart', function () { log('frame: load started'); });
+    frame.addEventListener('mozbrowserloadend', function () {
+      log('frame: load ended');
+      if (frame) { frame.focus(); }
+    });
     // YouTube's own exit dialog calls window.close().
-    frame.addEventListener('mozbrowserclose', function () { window.close(); });
+    frame.addEventListener('mozbrowserclose', function () {
+      log('frame: the page closed itself (window.close), closing the app');
+      window.close();
+    });
+    // type "fatal" means the frame's content process crashed. If the frame runs in
+    // the app's own process, a crash ends the app instead and this never fires:
+    // then the last "page:" lines in the log are the best clue.
     frame.addEventListener('mozbrowsererror', function (e) {
-      showMessage('Could not open YouTube', 'Error: ' + (e.detail && e.detail.type));
+      var d = e.detail || {};
+      log('frame: error type=' + d.type + (d.description ? ' description=' + d.description : '') +
+          (d.type === 'fatal' ? ' (the page\'s process crashed)' : ''));
+      showMessage(d.type === 'fatal' ? 'YouTube crashed' : 'Could not open YouTube', 'Error: ' + d.type);
     });
     frame.src = origin + config.startPath;
     document.body.appendChild(frame);
@@ -76,6 +89,9 @@
     if (e.keyCode === 8) { e.preventDefault(); window.close(); }
   });
 
+  window.addEventListener('error', function (e) {
+    log('app error: ' + e.message + ' at ' + e.filename + ':' + e.lineno);
+  });
   log('user agent: ' + navigator.userAgent);
   start();
 }());

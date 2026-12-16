@@ -6,6 +6,7 @@
  * Plain ES5: the TV runs Gecko 34.
  *
  *   /__yt/mods.js       the script added to YouTube's page
+ *   /__yt/log           POST: a line from the page, written to the app's log
  *   /__p/<host>/<path>  another allowed host
  *   anything else       www.youtube.com
  *
@@ -168,6 +169,13 @@
     return toBytes(text);
   }
 
+  // A line sent by the page: UTF-8, one line, at most 500 characters.
+  function logLine(bytes) {
+    var text = toText(bytes.subarray(0, 2000));
+    try { text = decodeURIComponent(escape(text)); } catch (e) {}
+    return text.replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 500);
+  }
+
   /*
    * opts: userAgent, origin ("http://127.0.0.1:8123"), mods (script source),
    *       connect(host, port) -> TLS socket, log(text)
@@ -235,6 +243,11 @@
         if (parts[1].split('?')[0] === '/__yt/mods.js') {
           reply('200 OK', 'application/javascript; charset=utf-8',
             'window.__ytUserAgent = ' + JSON.stringify(opts.userAgent) + ';\n' + opts.mods);
+          return;
+        }
+        if (parts[0] === 'POST' && parts[1] === '/__yt/log') {
+          log('page: ' + logLine(body));
+          reply('204 No Content', 'text/plain', '');
           return;
         }
         var target = route(parts[1]);

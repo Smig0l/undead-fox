@@ -4,6 +4,8 @@
  * 1. Reports the same Panasonic user agent the proxy sends.
  * 2. Sends the page's requests through the proxy.
  * 3. Removes ads from YouTube's data as it is parsed.
+ * 4. Reports removed ads, errors and player events to the app's log, through
+ *    the proxy: the TV's debugger can't see this page's console.
  *
  * Copyright (C) 2026 undead-fox contributors. GPL-3.0-or-later, see ../LICENSE.
  * The path syntax and pruning function are an ES5 port of uBlock Origin's
@@ -84,6 +86,25 @@
     Object.defineProperty(navigator, 'userAgent', { get: function () { return root.__ytUserAgent; } });
   }
 
+  /* ---------- reporting ---------- */
+
+  // Kept before the requests section replaces it.
+  var nativeOpen = XMLHttpRequest.prototype.open;
+  var reported = 0;
+  var MAX_REPORTS = 1000; // per page load, in case something repeats endlessly
+
+  // One request per line, sent at once: if the app crashes, what came just
+  // before is what matters.
+  function report(text) {
+    if (reported >= MAX_REPORTS) { return; }
+    if (++reported === MAX_REPORTS) { text = 'too many lines, no more for this page load'; }
+    try {
+      var xhr = new XMLHttpRequest();
+      nativeOpen.call(xhr, 'POST', '/__yt/log');
+      xhr.send(String(text).slice(0, 500));
+    } catch (e) {}
+  }
+
   var stats = root.__ytmods = { removed: 0, hits: {} };
 
   function clean(data) {
@@ -91,6 +112,7 @@
       filter(data).forEach(function (rule) {
         stats.removed++;
         stats.hits[rule] = (stats.hits[rule] || 0) + 1;
+        report('removed ad: ' + rule);
       });
     } catch (e) { console.error('yt-tv filter: ' + e); }
     return data;
@@ -141,6 +163,86 @@
   if (navigator.sendBeacon) {
     var beacon = navigator.sendBeacon;
     navigator.sendBeacon = function (url, data) { return beacon.call(navigator, rewrite(url), data); };
+  }
+
+  /* ---------- page and player events ---------- */
+
+  report('page start: ' + location.href);
+
+  root.addEventListener('error', function (e) {
+    report('page error: ' + e.message + ' at ' + e.filename + ':' + e.lineno + ':' + e.colno);
+  });
+
+  var close = root.close;
+  root.close = function () {
+    report('page called window.close()');
+    return close.apply(this, arguments);
+  };
+
+  function describe(video) {
+    var range = video.buffered && video.buffered.length ?
+      ' buffered ' + video.buffered.start(0).toFixed(1) + '-' + video.buffered.end(video.buffered.length - 1).toFixed(1) : '';
+    return 't=' + (video.currentTime || 0).toFixed(1) + ' duration=' + video.duration +
+      ' size=' + video.videoWidth + 'x' + video.videoHeight + range;
+  }
+
+  // Media events don't bubble, so listen while they go down (capture).
+  var lastWaiting = 0;
+  ['loadstart', 'loadedmetadata', 'emptied', 'abort', 'error', 'stalled', 'waiting', 'ended', 'seeking'].forEach(function (type) {
+    document.addEventListener(type, function (e) {
+      var el = e.target;
+      if (!el || (el.tagName !== 'VIDEO' && el.tagName !== 'AUDIO')) { return; }
+      if (type === 'waiting' || type === 'stalled') {
+        if (Date.now() - lastWaiting < 5000) { return; }
+        lastWaiting = Date.now();
+      }
+      var extra = type === 'error' && el.error ? ' code=' + el.error.code : '';
+      report(el.tagName.toLowerCase() + ' ' + type + extra + ': ' + describe(el));
+    }, true);
+  });
+
+  // A codec or format change at an ad break shows here as a new source buffer,
+  // or as an exception when data is appended.
+  var MS = root.MediaSource || root.WebKitMediaSource;
+  if (MS && MS.prototype.addSourceBuffer) {
+    var addSourceBuffer = MS.prototype.addSourceBuffer;
+    MS.prototype.addSourceBuffer = function (type) {
+      report('MediaSource addSourceBuffer ' + type);
+      var buffer;
+      try { buffer = addSourceBuffer.apply(this, arguments); } catch (e) {
+        report('MediaSource addSourceBuffer failed: ' + e);
+        throw e;
+      }
+      watchBuffer(buffer, type);
+      return buffer;
+    };
+    ['endOfStream', 'removeSourceBuffer'].forEach(function (name) {
+      var fn = MS.prototype[name];
+      if (!fn) { return; }
+      MS.prototype[name] = function (arg) {
+        report('MediaSource ' + name + (typeof arg === 'string' ? ' ' + arg : ''));
+        return fn.apply(this, arguments);
+      };
+    });
+  }
+
+  function watchBuffer(buffer, type) {
+    if (!buffer) { return; }
+    var label = 'SourceBuffer ' + type.split(';')[0];
+    ['error', 'abort'].forEach(function (name) {
+      buffer.addEventListener(name, function () { report(label + ' ' + name + ' event'); });
+    });
+    ['appendBuffer', 'remove', 'abort'].forEach(function (name) {
+      var fn = buffer[name];
+      if (typeof fn !== 'function') { return; }
+      buffer[name] = function () {
+        if (name !== 'appendBuffer') { report(label + ' ' + name + ' ' + Array.prototype.slice.call(arguments).join(' ')); }
+        try { return fn.apply(this, arguments); } catch (e) {
+          report(label + ' ' + name + ' threw ' + e);
+          throw e;
+        }
+      };
+    });
   }
 
   /* ---------- debug banner ---------- */
