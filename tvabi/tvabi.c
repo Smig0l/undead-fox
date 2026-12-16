@@ -285,3 +285,128 @@ static int w_sysctl(const int *name, u32 n, void *old, size_t *oldlen, const voi
   return real(name, n, old, oldlen, nw, newlen);
 }
 ALIASES(w_sysctl, __sysctl, ___sysctl, __sys___sysctl)
+
+/* ---------- fake TV devices ----------
+ * The TV's libxul opens Panasonic's graphics drivers directly. These fakes
+ * accept the open, back the descriptor with anonymous shared memory so mmap
+ * works, and log every ioctl. Answers that the code checks are added in
+ * fake_ioctl as they are found. TVABI_QUIET=1 turns the log off.
+ */
+extern int shm_open(const char *, int, int);
+extern int ftruncate(int, i64);
+extern char *getenv(const char *);
+#define SHM_ANON ((const char *)1)
+#define MAX_FD 4096
+#define FAKE_SIZE (256u << 20)   /* sparse */
+
+static const char *const FAKE_PREFIX[] = { "/dev/recs", "/dev/genfb", "/dev/cnode_", NULL };
+static const char *fake_name[MAX_FD];
+static int quiet = -1;
+
+static int starts(const char *s, const char *p) { while (*p) { if (*s++ != *p++) { return 0; } } return 1; }
+static int is_fake(int fd) { return fd >= 0 && fd < MAX_FD && fake_name[fd]; }
+
+static void hex(unsigned long v) {
+  char b[11]; int i; b[0] = '0'; b[1] = 'x';
+  for (i = 0; i < 8; i++) { b[2 + i] = "0123456789abcdef"[(v >> (28 - 4 * i)) & 15]; }
+  b[10] = 0; say(b);
+}
+static void dec(long v) {
+  char b[12]; int i = 11; unsigned long u = v < 0 ? -v : v; b[i] = 0;
+  do { b[--i] = '0' + u % 10; u /= 10; } while (u);
+  if (v < 0) { b[--i] = '-'; } say(b + i);
+}
+static void words(const void *p, unsigned n) {
+  const u32 *w = (const u32 *)p; unsigned i;
+  for (i = 0; i < n / 4 && i < 16; i++) { say(" "); hex(w[i]); }
+}
+static int log_on(void) {
+  if (quiet < 0) { const char *q = getenv("TVABI_QUIET"); quiet = q && *q == '1'; }
+  return !quiet;
+}
+
+/* Returns 1 if handled, with the result in *ret. */
+static int fake_ioctl(const char *dev, unsigned long cmd, void *arg, int *ret) {
+  (void)dev; (void)cmd; (void)arg;
+  *ret = 0;
+  return 1;
+}
+
+static int w_open(const char *path, int flags, int mode) {
+  REAL(int (*)(const char *, int, int), "__sys_open");
+  int i;
+  for (i = 0; path && FAKE_PREFIX[i]; i++) {
+    if (!starts(path, FAKE_PREFIX[i])) { continue; }
+    int fd = shm_open(SHM_ANON, 2 /* O_RDWR */, 0600);
+    if (fd < 0 || fd >= MAX_FD) { return real(path, flags, mode); }
+    ftruncate(fd, FAKE_SIZE);
+    /* the path stays valid: callers pass literals or long-lived buffers, copy to be safe */
+    static char names[64][32]; static int used;
+    char *n = names[used++ & 63]; int j; for (j = 0; j < 31 && path[j]; j++) { n[j] = path[j]; } n[j] = 0;
+    fake_name[fd] = n;
+    if (log_on()) { say("tvabi: open "); say(n); say(" -> fake fd "); dec(fd); say("\n"); }
+    return fd;
+  }
+  return real(path, flags, mode);
+}
+ALIASES(w_open, open, _open, __sys_open)
+
+static int w_close(int fd) {
+  REAL(int (*)(int), "__sys_close");
+  if (is_fake(fd)) {
+    if (log_on()) { say("tvabi: close "); say(fake_name[fd]); say("\n"); }
+    fake_name[fd] = NULL;
+  }
+  return real(fd);
+}
+ALIASES(w_close, close, _close, __sys_close)
+
+static int w_ioctl(int fd, unsigned long cmd, void *arg) {
+  REAL(int (*)(int, unsigned long, void *), "__sys_ioctl");
+  int ret;
+  if (!is_fake(fd)) { return real(fd, cmd, arg); }
+  unsigned len = (cmd >> 16) & 0x1fff;
+  if (log_on()) {
+    say("tvabi: ioctl "); say(fake_name[fd]); say(" cmd="); hex(cmd);
+    say(" '"); char g[2] = { (char)((cmd >> 8) & 0xff), 0 }; say(g); say("' nr="); dec(cmd & 0xff);
+    say(" len="); dec(len); say((cmd & 0x80000000) ? " in" : ""); say((cmd & 0x40000000) ? " out" : "");
+    if (arg && len) { say(" arg:"); words(arg, len); }
+    say("\n");
+  }
+  fake_ioctl(fake_name[fd], cmd, arg, &ret);
+  return ret;
+}
+ALIASES(w_ioctl, ioctl, _ioctl, __sys_ioctl)
+
+static void *w_mmap(void *addr, size_t len, int prot, int flags, int fd, i64 off) {
+  REAL(void *(*)(void *, size_t, int, int, int, i64), "mmap");
+  if (!is_fake(fd)) { return real(addr, len, prot, flags, fd, off); }
+  i64 size = off + len;
+  if (size > FAKE_SIZE) { ftruncate(fd, size); }
+  void *p = real(addr, len, prot, flags, fd, off);
+  if (log_on()) { say("tvabi: mmap "); say(fake_name[fd]); say(" off="); hex((unsigned long)off);
+    say(" len="); hex(len); say(" -> "); hex((unsigned long)p); say("\n"); }
+  return p;
+}
+__attribute__((alias("w_mmap"))) __typeof__(w_mmap) mmap;
+
+/* ---------- debugging: TVABI_NO_CRASH_HANDLER=1 ----------
+ * Gecko installs its own SIGSEGV/SIGBUS handlers, which re-raise the signal
+ * from inside the handler, so the core dump shows the handler, not the fault.
+ * With this set, those handlers are accepted but not installed.
+ */
+static int skip_handler(int sig, const void *act) {
+  static int on = -1;
+  if (on < 0) { const char *v = getenv("TVABI_NO_CRASH_HANDLER"); on = v && *v == '1'; }
+  return on && act && (sig == 10 /* SIGBUS */ || sig == 11 /* SIGSEGV */);
+}
+#define SIGACTION(fn, sym) \
+  int fn(int sig, const void *act, void *old) { \
+    REAL(int (*)(int, const void *, void *), sym); \
+    if (skip_handler(sig, act)) { \
+      if (log_on()) { say("tvabi: not installing handler for signal "); dec(sig); say("\n"); } \
+      return old ? real(sig, NULL, old) : 0; } \
+    return real(sig, act, old); }
+SIGACTION(sigaction, "sigaction")
+SIGACTION(_sigaction, "_sigaction")
+SIGACTION(__sys_sigaction, "__sys_sigaction")

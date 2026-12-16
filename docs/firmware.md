@@ -207,7 +207,7 @@ There is **no** `sshd`, `telnetd`, `getty`, `dropbear` or `inetd` in the firmwar
 
 ## Can it run in a VM?
 
-Not the whole system. The TV's own kernel and drivers are built for its MediaTek MT53xx board, which QEMU doesn't emulate. The userland runs on a stock FreeBSD kernel only with [tvabi](../tvabi/), a preloaded library that converts Panasonic's different binary ABI (below). With it, command-line tools work and `b2g` gets as far as Panasonic's graphics drivers. For most questions, reading the rootfs is enough; to test behaviour, use the TV.
+Not the whole system. The TV's own kernel and drivers are built for its MediaTek MT53xx board, which QEMU doesn't emulate. The userland runs on a stock FreeBSD kernel only with [tvabi](../tvabi/), a preloaded library that converts Panasonic's different binary ABI (below) and fakes the graphics drivers Gecko opens. With it, command-line tools work and `b2g` starts, but draws nothing yet. For most questions, reading the rootfs is enough; to test behaviour, use the TV.
 
 ### What was tried
 
@@ -237,7 +237,7 @@ So every system call that passes a structure holding a time, such as `stat`, `fs
 
 ### What it would take
 
-- **A 32-bit-`time_t` layer** that converts every structure holding a time. Done in userland instead of the kernel: [tvabi](../tvabi/). Command-line tools run with it, and `b2g` loads `libxul.so` and Panasonic's libraries, then exits at `fail dma_util_init function`, because `/dev/recs0` is missing.
+- **A 32-bit-`time_t` layer** that converts every structure holding a time. Done in userland instead of the kernel: [tvabi](../tvabi/). Command-line tools run with it. With its fake graphics devices, `b2g` starts and keeps running, up to the B2G shell and content processes, but draws nothing yet ([details](../tvabi/README.md#running-b2g)).
 - **Panasonic's middleware and hardware**, for `b2g` to go further. The TV's `libxul.so` has Panasonic's graphics code built in, which opens `/dev/recs*` (blitter and DMA heap), `/dev/genfb_gen`, `/dev/cnode_*` and `/dev/dtv/video0`/`audio0` (hardware decoders) directly. Gecko also links against `libtvsh`, `libtvsh_sys`, `libdecbuf` and other Panasonic libraries, expects `tvsh`, `surfer` and the TV's daemons to be running, and draws through DirectFB's `viera` backend on the Mali GPU. Faking those amounts to emulating the TV.
 
 To test your own apps off the TV, a desktop Gecko 34 build is the practical option: same engine version, without the Panasonic APIs.
