@@ -410,3 +410,13 @@ static int skip_handler(int sig, const void *act) {
 SIGACTION(sigaction, "sigaction")
 SIGACTION(_sigaction, "_sigaction")
 SIGACTION(__sys_sigaction, "__sys_sigaction")
+
+/* ---------- unbuffered stdout ----------
+ * With stdout going to a file, the TV's programs' printf output (Gecko's
+ * "Mhs INFO" lines and the like) sits in a buffer and is lost when they crash.
+ */
+extern void *__stdoutp;
+extern int setvbuf(void *, char *, int, size_t);
+__attribute__((constructor)) static void unbuffer_stdout(void) {
+  setvbuf(__stdoutp, NULL, 2 /* _IONBF */, 0);
+}

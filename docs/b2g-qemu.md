@@ -2,7 +2,11 @@
 
 This is how to run the Gecko from the TV's own firmware (`/usr/local/b2g/b2g`, Gecko 34 with Panasonic's changes) in an emulated ARM machine, and how far it gets. The Gecko in Mozilla's simulators is close; this one is the actual binary from the CX750 firmware, with Panasonic's widget layer, prefs and JS modules.
 
-**Status (December 2026):** `b2g` starts and keeps running: XPCOM, the profile, Panasonic's display tree at 1920×1080, the B2G shell (`shell.js`), IndexedDB, update timers and content processes. **It draws nothing yet**, and it can't play video. It isn't a replacement for testing on the TV.
+**Status (December 2026):** `b2g` boots the TV's Gaia: the B2G shell, Panasonic's system app (`smart-system`) and its core apps, with apps in their own processes. Sideloaded apps install and start through the same devtools port as on the TV, so [tv-deploy](../tv-deploy/) and [tvtools](../tvtools/) work against the emulator, and Marionette gives scripted access and screenshots. It renders with Gecko's software compositor, not the TV's GPU, and **it can't play video** (see [Limits](#limits)). It isn't a replacement for testing on the TV.
+
+![tv-inspector running in the emulated TV](images/b2g-qemu-tv-inspector.png)
+
+*[apps/tv-inspector](../apps/tv-inspector/) installed with tv-deploy and running in the TV's own Gecko under QEMU. Screenshot through Marionette.*
 
 ## Contents
 
@@ -11,9 +15,10 @@ This is how to run the Gecko from the TV's own firmware (`/usr/local/b2g/b2g`, G
 - [Setup](#setup)
 - [Running b2g](#running-b2g)
 - [What it needed, step by step](#what-it-needed-step-by-step)
+- [Marionette, screenshots and apps](#marionette-screenshots-and-apps)
 - [The fake devices](#the-fake-devices)
 - [Debugging a crash](#debugging-a-crash)
-- [Where it stops](#where-it-stops)
+- [Limits](#limits)
 - [Next steps](#next-steps)
 
 ## How it works
@@ -23,14 +28,15 @@ QEMU (virt board, Cortex-A15)
 └── stock FreeBSD 14.4 armv7 kernel             64-bit time_t
     └── chroot /tv: the TV's rootfs              Panasonic's FreeBSD 9.3 userland, 32-bit time_t
         └── LD_PRELOAD=/tvabi.so                 converts time structures, fakes the graphics drivers
-            └── /usr/local/b2g/b2g -cnode 1 -cnode-mouse 2
+            └── /usr/local/b2g/b2g -profile /usr/local/b2g/profile -cnode 1 -cnode-mouse 2 -marionette
 ```
 
-Three pieces make it work:
+Four pieces make it work:
 
 1. **The kernel ABI.** Panasonic's userland uses a 32-bit `time_t`; every stock FreeBSD kernel for ARM uses 64 bits. [tvabi](../tvabi/) sits in front of the TV's libc and converts every system call that carries a time (`stat`, `kevent`, `_umtx_op` timeouts, `gettimeofday` and about 35 more). See [firmware.md](firmware.md#why-it-fails-32-bit-time_t) for how the difference was found.
 2. **The hardware.** The TV's `libxul.so` has Panasonic's graphics code built in, and it opens the TV's drivers directly. tvabi fakes those devices (see [The fake devices](#the-fake-devices)).
-3. **What the TV's boot provides.** Window ids, a model description file and the fonts (see [What it needed](#what-it-needed-step-by-step)).
+3. **What the TV's boot provides.** Window ids, a model description file, the fonts and the profile (see [What it needed](#what-it-needed-step-by-step)).
+4. **Prefs for a machine without the TV's GPU.** Software compositing instead of the Mali GPU, and Gecko kept online (see [Profile and prefs](#profile-and-prefs)).
 
 ## Why FreeBSD 14 and not 9.3
 
@@ -63,11 +69,14 @@ qemu-system-arm -M virt,highmem=off -cpu cortex-a15 -smp 4 -m 3072 \
   -bios /usr/lib/u-boot/qemu_arm/u-boot.bin \
   -drive if=none,file=FreeBSD-14.4-RELEASE-arm-armv7-GENERICSD.img,format=raw,id=hd0 \
   -device virtio-blk-device,drive=hd0 \
-  -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
+  -netdev user,id=n0,hostfwd=tcp:127.0.0.1:2828-:2828,hostfwd=tcp:127.0.0.1:52222-:52222 \
+  -device virtio-net-device,netdev=n0 \
   -display none -serial tcp:127.0.0.1:4444,server,nowait -monitor none
 ```
 
-Connect to the console on `127.0.0.1:4444` (for example `nc 127.0.0.1 4444`) and log in as `root` / `root`.
+Connect to the console on `127.0.0.1:4444` (for example `nc 127.0.0.1 4444`) and log in as `root` / `root`. If you connect while U-Boot counts down, a keypress stops it at its `=>` prompt; type `boot`.
+
+The two forwarded ports reach Gecko from the host: 2828 is Marionette, 52222 the devtools server that tvtools and tv-deploy use on the TV.
 
 ### 2. Files from the host
 
@@ -106,37 +115,47 @@ Use `/rescue/chroot`, which is statically linked. The normal `chroot` is dynamic
 ## Running b2g
 
 ```sh
-B2G_ARGS='-cnode 1 -cnode-mouse 2' sh /root/run-b2g.sh 150
+B2G_ENV=TVABI_QUIET=1 sh /root/run-b2g.sh 3600
 ```
 
-[`run-b2g.sh`](../tvabi/run-b2g.sh) fetches the latest `tvabi.so`, creates `/tmp/MODEL_CONFIG` if needed, runs `b2g` for the given number of seconds and prints the end of its output (without the ioctl lines). By hand, the command is:
+[`run-b2g.sh`](../tvabi/run-b2g.sh):
+
+1. fetches the latest `tvabi.so` and creates `/tmp/MODEL_CONFIG` if needed;
+2. on the first run, creates the profile as the TV does and adds the emulator's prefs (see [Profile and prefs](#profile-and-prefs));
+3. starts `b2g` with the TV's arguments plus `-marionette`;
+4. once Marionette listens, switches Gecko online and starts the devtools server on port 52222, through a loopback connection;
+5. after the given number of seconds, kills `b2g` and prints the end of its output (without the ioctl lines).
+
+It prints `[gecko online: marionette on port 2828, devtools on port 52222]` about a minute after the start. By hand, the command is:
 
 ```sh
 env -i HOME=/tmp \
   LD_LIBRARY_PATH=/usr/local/lib:/usr/local/lib/nss:/usr/local/b2g \
   LD_PRELOAD=/tvabi.so \
-  /rescue/chroot /tv /usr/local/b2g/b2g -cnode 1 -cnode-mouse 2
+  /rescue/chroot /tv /usr/local/b2g/b2g -profile /usr/local/b2g/profile -cnode 1 -cnode-mouse 2
 ```
 
 | Variable | Effect |
 |---|---|
-| `B2G_ARGS` | Arguments for `b2g` (the script) |
+| `B2G_ARGS` | Arguments for `b2g` (the script). Without `-marionette`, the script doesn't do step 4. |
 | `B2G_ENV` | Extra variables, e.g. `TVABI_NO_CRASH_HANDLER=1` (the script) |
 | `TRACE=1` | Run under `ktrace` (the script). Keep the run short: see [the warning](#debugging-a-crash). |
 | `TVABI_QUIET=1` | No `tvabi:` lines |
 | `TVABI_NO_CRASH_HANDLER=1` | Gecko's SIGSEGV/SIGBUS handlers aren't installed, so core dumps show the real fault |
 
-A good run prints, among the `tvabi: ioctl` lines:
+A good run prints:
 
 ```
 -*- B2GAppMigrator.js: Unhandled topic: profile-after-change
-JavaScript error: chrome://b2g/content/shell.js, line 198: NS_ERROR_UNEXPECTED: … [nsIPrefBranch.getCharPref]
-[console:pid1254]
+Crash reporter : disabled at build time.LogShake: starting captureLogs listener
+-*- SettingsRequestManager: No keys to change entered!
 PAC file installed from data: URI
+System JS : ERROR (null):0 - Return value of DOMModelData.data is not an object.
+JavaScript error: app://smart-system.gaiamobile.org/gaia_build_defer_index.js, line 282: NS_ERROR_UNEXPECTED:
 *** UTM:SVC TimerManager:notify - notified @mozilla.org/b2g/webapps-update-timer;1
 ```
 
-The `shell.js` error is a missing pref and doesn't stop anything.
+The two errors come from the system app asking for Panasonic services that aren't there, and don't stop it.
 
 ## What it needed, step by step
 
@@ -151,7 +170,24 @@ Each row is one run: what stopped `b2g`, and what got it further.
 | SIGBUS with an empty `MODEL_CONFIG` | It's mapped at a fixed 6988 bytes (`0x1b4c`) | 6988 zero bytes |
 | `NotifyScreenInitialized: no root id`, `exit(1)` | `get_parent_cnode_id()` returns -1 | `-cnode 1 -cnode-mouse 2` on the command line |
 | SIGSEGV in layout (null `nsFontMetrics::mFontGroup`) | No fonts: they live on the user partition | Stand-in fonts, then delete fontconfig's cache |
-| — | Runs; nothing drawn | See [Where it stops](#where-it-stops) |
+| Runs, but nothing is drawn; `shell.js` line 198: `getCharPref` fails | No profile: `b2g.system_startup_url` is unset, so `shell.js` never creates the system app's frame | The TV's profile, `-profile /usr/local/b2g/profile` |
+| `ERR base/src/mali_base_context.c 165`, then SIGSEGV in `nsWindow::DoDraw` | The GPU driver has no `/dev/mali`, the compositor can't start, and `nsWindow::GetLayerManager` returns null | GPU prefs off |
+| The same SIGSEGV | Gecko drops the software compositor unless asked for it: `CreateCompositor` turns `BASIC` into `NONE` | `layers.offmainthreadcomposition.force-basic` |
+| — | The system app runs; sideloaded apps install and render | |
+
+### Profile and prefs
+
+On the TV, `tvsh` unpacks `/usr/local/b2g/profile.tgz` into `/apps_nv/b2g` and starts `b2g -profile /usr/local/b2g/profile -cnode <id> -cnode-mouse <id> -vcnode <id>` (`/usr/local/b2g/profile` links to `/apps_nv/b2g/profile`). The profile's `user.js` sets `b2g.system_startup_url` to `app://smart-system.gaiamobile.org/index.html`. Without it `shell.js` gives up and the window stays empty. `run-b2g.sh` does the same unpacking into `/tv/auto/apps_nv/b2g` (`/apps_nv` links to `/auto/apps_nv` in the rootfs).
+
+It then appends prefs that only the emulator needs:
+
+| Pref | Why |
+|---|---|
+| `layers.acceleration.disabled` true, `layers.composer2d.enabled` false, `gfx.canvas.azure.accelerated` false, `webgl.disabled` true | There is no Mali GPU. With acceleration on, `libmali` fails and the compositor with it. |
+| `layers.offmainthreadcomposition.force-basic` true | Lets Gecko use its software compositor. Panasonic's `nsWindow` has no fallback when the compositor fails, and crashes in `DoDraw`. |
+| `network.manage-offline-status` false | One of the two steps that keep Gecko online (see [Marionette](#marionette-screenshots-and-apps)) |
+
+Delete `/tv/auto/apps_nv/b2g` to start again from a clean profile.
 
 ### MODEL_CONFIG
 
@@ -176,6 +212,31 @@ The files in `/usr/local/fonts` are small text files naming fonts in `/data/loca
 [`setup-fonts.sh`](../tvabi/setup-fonts.sh) puts stand-ins under the expected names, chosen by their URW-style names: Liberation Sans for `n019*` (Nimbus Sans), Liberation Serif for `n021*`, WenQuanYi for the CJK fonts and DejaVu for the rest. It also turns the text files into symlinks.
 
 Delete `/tv/tmp/fontconfig` after changing fonts. fontconfig caches the directory's contents and trusts the cache even after the files change.
+
+## Marionette, screenshots and apps
+
+The build includes Marionette, Mozilla's test-automation server; `-marionette` turns it on, on port 2828. [`tvabi/tools/marionette.py`](../tvabi/tools/marionette.py) is a small client for its Gecko 34 protocol:
+
+```sh
+python3 tvabi/tools/marionette.py js 'return document.getElementById("systemapp").src'
+python3 tvabi/tools/marionette.py shot-app app.png --frame 0     # the first app frame
+python3 tvabi/tools/marionette.py shot chrome.png               # the chrome window
+```
+
+Scripts run in the chrome window (`shell.html`) with chrome privileges; reach the system app through `document.getElementById("systemapp").contentWindow`. `shot-app` uses the mozbrowser `getScreenshot()` of an app's frame, which works for apps in their own process. `shot` uses `drawWindow` on the chrome window, which can't see those, and with no app open it's all magenta: the system app is transparent, because on the TV it sits over the TV picture.
+
+Two things stood in the way:
+
+- **Gecko goes offline.** There is no network manager, so Gecko marks itself offline, and an offline Gecko closes every accepted connection except loopback ones. Marionette accepts the host's connection and drops it before its greeting. Loopback works, so the script sends `Services.io.offline = false` through `nc 127.0.0.1 2828` once Marionette listens.
+- **`newSession` doesn't answer.** On B2G it waits for the system app's frame to load Marionette's content script, which doesn't happen here. The client sends it without waiting, and chrome-context scripts work after it.
+
+**Apps.** The script also starts the devtools server the way the TV's Devtools switch does (`USBRemoteDebugger.start()` in `chrome://b2g/content/devtools/debugger.js`, on port 52222), and answers its connection prompt with yes. Then the repo's tools work against `127.0.0.1` as against the TV:
+
+```sh
+node tv-deploy/deploy.js 127.0.0.1 apps/tv-inspector
+```
+
+**Remote keys.** On the TV, a thread in `libxul` connects to `/tmp/gwin`, Panasonic's window server, a Lisp interpreter (`libgwin`). It sends `(load "/usr/local/glisp/surfer/b2g_key_delivery.lsp")` framed as `{u32 0, u32 length, text}`, and reads binary events back: `{u32 type, u32 length}` and a body. Type 2 is key press, 3 key release, 28 repeat, with the body `{u32 TV key code, u32 x, u32 y}`; `TVKeycodeToKeysym()` from `libtvsh` maps the code. A fake `/tmp/gwin` that sends these would give the emulator a remote control.
 
 ## The fake devices
 
@@ -205,17 +266,25 @@ The ioctls seen in a run so far (`'R'`, `'I'` and `'N'` are each driver's ioctl 
 | cnode_* | `'N'` 48, 50, 51, 55, 112 | 4–8 | Attach, show, get id |
 | cnode_cmd | `'N'` 37 | 4, in | `1000` (a timeout in ms?) |
 
-Only the 64×64 mouse pointer buffer is allocated and mapped in a run.
+The main process only allocates the 64×64 mouse pointer buffer. With the software compositor, app content is drawn in Gecko's own memory, and `shot-app` reads it from there.
 
 ## Debugging a crash
 
-**Core dumps.** Set `TVABI_NO_CRASH_HANDLER=1`, or the core shows Gecko's handler re-raising the signal. The core lands in `/tv/b2g.core`. FreeBSD's base system on armv7 has no debugger, so:
+**Core dumps.** Set `TVABI_NO_CRASH_HANDLER=1`, or the core shows Gecko's handler re-raising the signal. The core lands in `/tv/b2g.core`. Without a debugger:
 
-- `procstat -v /tv/b2g.core` gives the load addresses (`libxul.so` was at `0x2030c000`).
+- `procstat -v /tv/b2g.core` gives the load addresses. `libxul.so` loads at `0x2030c000` in every run.
 - The faulting thread's registers are in the first `NT_PRSTATUS` note. Find the note segment with `readelf -l`, dump it with `od -A n -t x4`, and look for the `FreeBSD\0` note with version 1 and sizes 96, 68, 264. `pc` is the 16th register word.
 - For a rough backtrace, dump the stack from the `LOAD` segment that holds `sp`, and keep the words that fall inside libxul's `.text`.
 
-**Reading libxul.** The TV's `libxul.so` is stripped, but it exports many symbols, and its file offsets equal its addresses. In [tvabi/tools](../tvabi/tools/) (Python, with `numpy` and `capstone`):
+**gdb.** FreeBSD's base system on armv7 has no debugger, but the `gdb` package works. With no network for `pkg` in the VM, download the package and its dependencies on the host from `https://pkg.freebsd.org/FreeBSD:14:armv7/quarterly/All/` (the list is in `packagesite.pkg`), serve them, and unpack each in the VM with `tar -xf <file>.pkg -C / --exclude '+*'`, then `ldconfig -m /usr/local/lib`. gdb doesn't find the shared libraries in the chroot, so use absolute addresses (`libxul` base + offset). Attach as soon as `libxul` is mapped:
+
+```sh
+env -i … /rescue/chroot /tv /usr/local/b2g/b2g … &
+P=$!; while ! procstat -v $P | grep -q libxul; do sleep 0.2; done
+gdb -batch -x script.gdb -p $P
+```
+
+**Reading libxul.** The TV's `libxul.so` is stripped and built without RTTI, but it exports many symbols. In the code segment, file offsets equal addresses; in the data segment, the file offset is the address minus `0x1000`. A class's vtable can be found through its constructor, which stores it, often through a GOT entry that `readelf -r` names. In [tvabi/tools](../tvabi/tools/) (Python, with `numpy` and `capstone`):
 
 | Script | Does |
 |---|---|
@@ -227,20 +296,24 @@ Get string addresses with `strings -t x`. `32a9c0` and `1b129f0` are libxul's `.
 
 **System calls.** `ktrace -i -f /tmp/kt.out env … /rescue/chroot …` and then `kdump -f /tmp/kt.out`, or `TRACE=1` in the script. ktrace goes in front of `env`, because ktrace itself is dynamic. **Warning:** traces of `b2g` grow large fast, and decoding a long one stalled the emulated VM until it was restarted. Trace runs of a minute or two, and filter with `grep`.
 
-## Where it stops
+## Limits
 
-`b2g` never allocates a buffer for its window, so there is nothing to look at yet. It probably waits for Panasonic's daemons, none of which run here:
+- **No video.** Video and audio go to the hardware decoders (`/dev/dtv/video0`, `/dev/dtv/audio0`) through Panasonic's middleware. Faking those wouldn't test the TV's real playback, where crashes like yt-tv's ad crash happen.
+- **Software rendering.** The TV composites with its Mali GPU; here Gecko's software compositor does it. Layout and JS are the TV's; GPU bugs and speed aren't.
+- **No Panasonic services.** None of the TV's daemons run, so `navigator.panaSystem` and anything that talks to them gets no answers. The sockets Gecko tries:
 
-| Socket | Seen | Server on the TV |
-|---|---|---|
-| `/tmp/gwin` | In the trace: a `tvsh_thread` and the `PanaTTS Worker` thread connect to it | Panasonic's window server (`libgwin`) |
-| `/tmp/ua_b2g_socket` | In the trace | Probably `user_agentd` |
-| `/tmp/tvsh_socket` | Named in libxul, not seen in the trace | `tvsh`, the TV's shell and settings service |
+  | Socket | Server on the TV |
+  |---|---|
+  | `/tmp/gwin` | Panasonic's window server (`libgwin`): remote keys, see [above](#marionette-screenshots-and-apps) |
+  | `/tmp/ua_b2g_socket` | Probably `user_agentd` |
+  | `/tmp/tvsh_socket` | `tvsh`, the TV's shell and settings service |
+
+- **Slow.** Everything is emulated: `b2g` takes about a minute to start, and an app a few seconds.
+
+For checking web apps quickly, Mozilla's desktop Gecko 34 builds remain the practical choice (see the [main README](../README.md#testing-without-the-tv)); this emulator is for when the TV's own Gecko, prefs and system app matter.
 
 ## Next steps
 
-1. **Find what triggers the first paint.** Listen on `/tmp/gwin` with a small server that logs what Gecko sends, then work out the answers.
-2. **Capture the screen.** Once Gecko renders, its frames land in the shared memory behind the fake `recs` buffers. tvabi can write them out on a signal.
-3. **Input.** The remote's keys arrive through `tvsh` (`b2g_key_delivery.lsp`), not through a keyboard device.
-
-What this can't do: video and audio go to the hardware decoders (`/dev/dtv/video0`, `/dev/dtv/audio0`) through Panasonic's middleware. Faking those wouldn't test the TV's real playback, where crashes like yt-tv's ad crash happen. For web apps, Mozilla's desktop Gecko 34 builds remain the practical choice (see the [main README](../README.md#testing-without-the-tv)).
+1. **A remote control.** A fake `/tmp/gwin` that answers the `load` and sends key events in the format above.
+2. **The real display path.** With the GPU off, nothing goes through the fake `recs` and `genfb` devices. Capturing frames there would show the whole screen, system app included, as the TV draws it.
+3. **HTTPS.** Gecko checks certificates against its own NSS database in the profile. Behind an intercepting proxy, its CA has to be added there.

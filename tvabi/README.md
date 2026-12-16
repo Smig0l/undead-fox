@@ -29,7 +29,7 @@ The TV's `libxul.so` opens Panasonic's graphics drivers directly. tvabi fakes `/
 |---|---|---|
 | `sash`, `csh` | Segmentation fault | Work. File dates and `time` come out right. |
 | `ps` | Segmentation fault | Runs, lists no processes: `kinfo_proc` holds times and isn't converted. |
-| `b2g` | `Couldn't calculate the application directory.` | Starts and keeps running, but draws nothing yet. It also needs window ids, `/tmp/MODEL_CONFIG` and fonts. |
+| `b2g` | `Couldn't calculate the application directory.` | Boots the system app and runs sideloaded apps, with software rendering. It also needs window ids, `/tmp/MODEL_CONFIG`, fonts, the TV's profile and a few prefs. |
 
 Running the TV's `b2g`, what it needs, the fake devices' ioctls and how to debug it are in **[docs/b2g-qemu.md](../docs/b2g-qemu.md)**.
 
@@ -40,4 +40,4 @@ Running the TV's `b2g`, what it needs, the fake devices' ioctls and how to debug
 | `tvabi.c`, `build.sh` | The library |
 | `run-b2g.sh` | Runs `b2g` inside the VM ([how](../docs/b2g-qemu.md#running-b2g)) |
 | `setup-fonts.sh` | Stand-in fonts for the chroot ([why](../docs/b2g-qemu.md#fonts)) |
-| `tools/` | Scripts for reading the TV's stripped `libxul.so` ([how](../docs/b2g-qemu.md#debugging-a-crash)) |
+| `tools/` | Scripts for reading the TV's stripped `libxul.so` ([how](../docs/b2g-qemu.md#debugging-a-crash)), and `marionette.py` for scripts and screenshots ([how](../docs/b2g-qemu.md#marionette-screenshots-and-apps)) |

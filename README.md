@@ -6,7 +6,7 @@ Tools and apps for developing on Firefox OS TVs (Panasonic VIERA CX/CR series, m
 |---|---|
 | [tvtools/](tvtools/) | Browser-based devtools that replace WebIDE: install apps, console, elements, network and request rules, debugger, and the raw protocol. No old Firefox needed; zero dependencies. |
 | [tv-deploy/](tv-deploy/) | Command-line install, launch and log streaming, built on Mozilla's old `firefox-client` library. |
-| [tvabi/](tvabi/) | Preload library that runs the firmware's programs on a stock FreeBSD kernel (in QEMU) despite Panasonic's 32-bit `time_t`, with fake graphics devices. The TV's own `b2g` starts and runs, but draws nothing yet. |
+| [tvabi/](tvabi/) | Preload library that runs the firmware's programs on a stock FreeBSD kernel (in QEMU) despite Panasonic's 32-bit `time_t`, with fake graphics devices. The TV's own `b2g` boots its Gaia and runs sideloaded apps (software rendering, no video). |
 | [apps/tv-inspector/](apps/tv-inspector/) | Example app: shows the user agent, declared permissions, available APIs and remote key codes. |
 | [apps/youtube/](apps/youtube/) | Panasonic's YouTube app as shipped in the CX750 firmware v3.252, unmodified, with its update files: the "This App will be available soon" placeholder. See its [README](apps/youtube/README.md). |
 | [apps/yt-tv/](apps/yt-tv/) | Experimental YouTube app: loads YouTube's TV site through a proxy inside the app and filters out ads. GPL-3.0. See its [README](apps/yt-tv/README.md). |
@@ -32,7 +32,7 @@ From the CX750's firmware (update v3.252):
 - **FreeBSD 9.3 on 32-bit ARM**, not Android gonk like Mozilla's reference phones. Panasonic's hardware glue isn't in the public B2G source.
 - **Gecko 34.0** (`BuildID=20180822032054`), kept on 34 rather than moving to Mozilla's later b2g branches. Code written for tvtools and apps should target that.
 - **Gaia** with a Panasonic system app, `smart-system.gaiamobile.org`. Its JS is unminified, so you can read how the TV behaves.
-- The firmware can't be run in a VM: the kernel is built for the TV's MediaTek MT53xx board, and the userland uses a 32-bit `time_t` that no stock FreeBSD kernel supports. [tvabi](tvabi/) works around the `time_t` part and fakes the graphics drivers far enough for Gecko to start, but not to draw or play video ([details](docs/firmware.md#can-it-run-in-a-vm)).
+- The firmware can't be run in a VM: the kernel is built for the TV's MediaTek MT53xx board, and the userland uses a 32-bit `time_t` that no stock FreeBSD kernel supports. [tvabi](tvabi/) works around the `time_t` part and fakes the graphics drivers far enough for the TV's Gecko to boot its system app and run sideloaded apps in QEMU, with software rendering and no video ([details](docs/b2g-qemu.md)).
 
 To unpack the firmware yourself and see what's inside, read [docs/firmware.md](docs/firmware.md). To run the TV's own `b2g` in QEMU, read [docs/b2g-qemu.md](docs/b2g-qemu.md).
 
