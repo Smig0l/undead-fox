@@ -34,7 +34,7 @@ From the CX750's firmware (update v3.252):
 - **Gaia** with a Panasonic system app, `smart-system.gaiamobile.org`. Its JS is unminified, so you can read how the TV behaves.
 - The firmware can't be run in a VM: the kernel is built for the TV's MediaTek MT53xx board, and the userland uses a 32-bit `time_t` that no stock FreeBSD kernel supports. [tvabi](tvabi/) works around the `time_t` part and fakes the graphics drivers far enough for Gecko to start, but not to draw or play video ([details](docs/firmware.md#can-it-run-in-a-vm)).
 
-To unpack the firmware yourself and see what's inside, read [docs/firmware.md](docs/firmware.md).
+To unpack the firmware yourself and see what's inside, read [docs/firmware.md](docs/firmware.md). To run the TV's own `b2g` in QEMU, read [docs/b2g-qemu.md](docs/b2g-qemu.md).
 
 ## Testing without the TV
 

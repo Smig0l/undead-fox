@@ -21,31 +21,7 @@ It is preloaded in front of the TV's libc. Each system call that passes a struct
 
 ## Fake TV devices
 
-The TV's `libxul.so` has Panasonic's graphics code built in and opens the TV's drivers directly. tvabi fakes three of them:
-
-| Device | What it is on the TV |
-|---|---|
-| `/dev/recs0`, `/dev/recs1` | 2D blitter and DMA heap: Gecko allocates, maps and cache-syncs its buffers here |
-| `/dev/genfb_gen` | Framebuffer surfaces |
-| `/dev/cnode_*`, `/dev/cnode_cmd/<id>` | The display tree: containers, images, colours, one node per window |
-
-Each `open` gets an anonymous shared-memory object, so `mmap` works at any offset. Every `ioctl` succeeds, leaves its output zeroed, and is logged as `tvabi: ioctl <device> cmd=… 'R' nr=73 len=16 in out arg: …`; set `TVABI_QUIET=1` to silence it. Answers that the code turns out to check go in `fake_ioctl()`.
-
-`TVABI_NO_CRASH_HANDLER=1` stops Gecko from installing its SIGSEGV/SIGBUS handlers, so a core dump shows where the fault happened rather than the handler.
-
-## Running b2g
-
-Besides tvabi, `b2g` needs three things that `surfer` and the TV's boot normally provide:
-
-1. **Window ids on the command line:** `b2g -cnode 1 -cnode-mouse 2`. `surfer` creates the display nodes and passes their ids. Without them, Gecko exits with `NotifyScreenInitialized: no root id`.
-2. **`/tmp/MODEL_CONFIG`**: a 6988-byte binary model description that `initcfg` builds at boot. Gecko maps it at a fixed size; 6988 zero bytes are accepted.
-3. **Fonts.** The TV keeps them on its user partition (`/data/local/fonts`), which the update doesn't include. Without any, `nsFontMetrics` has no font group and Gecko crashes on the first layout. `./setup-fonts.sh <rootfs> fonts.tgz` makes stand-ins from Liberation, FreeFont, DejaVu and WenQuanYi. Unpack it in `/tv` and delete `/tv/tmp/fontconfig`: fontconfig caches an empty font directory and never rescans it.
-
-`run-b2g.sh` does a run inside the VM. It fetches `tvabi.so` from a web server on the host (QEMU's user network reaches it at `10.0.2.2:8000`):
-
-```sh
-B2G_ARGS='-cnode 1 -cnode-mouse 2' sh run-b2g.sh 150     # TRACE=1 adds ktrace, B2G_ENV=... sets variables
-```
+The TV's `libxul.so` opens Panasonic's graphics drivers directly. tvabi fakes `/dev/recs*` (blitter and DMA heap), `/dev/genfb*` (framebuffer surfaces) and `/dev/cnode_*` (the display tree). Each `open` gets anonymous shared memory, so `mmap` works. Every `ioctl` succeeds with zeroed output and is logged; set `TVABI_QUIET=1` to silence it. `TVABI_NO_CRASH_HANDLER=1` keeps Gecko's SIGSEGV/SIGBUS handlers out, so core dumps show the real fault.
 
 ## What works
 
@@ -53,15 +29,15 @@ B2G_ARGS='-cnode 1 -cnode-mouse 2' sh run-b2g.sh 150     # TRACE=1 adds ktrace, 
 |---|---|---|
 | `sash`, `csh` | Segmentation fault | Work. File dates and `time` come out right. |
 | `ps` | Segmentation fault | Runs, lists no processes: `kinfo_proc` holds times and isn't converted. |
-| `b2g` | `Couldn't calculate the application directory.` | Starts and keeps running (tested for 150 s): XPCOM, the profile, the fake display tree at 1920×1080, `shell.js`, IndexedDB, update timers, and two content processes. Nothing is drawn yet: Gecko allocates only the 64×64 mouse cursor buffer. |
+| `b2g` | `Couldn't calculate the application directory.` | Starts and keeps running, but draws nothing yet. It also needs window ids, `/tmp/MODEL_CONFIG` and fonts. |
 
-## Where it stops
+Running the TV's `b2g`, what it needs, the fake devices' ioctls and how to debug it are in **[docs/b2g-qemu.md](../docs/b2g-qemu.md)**.
 
-Gecko never allocates a buffer for its window, so there is nothing to capture yet. It probably waits for Panasonic's daemons: it tries `/tmp/gwin` (the window server), `/tmp/tvsh_socket` and `/tmp/ua_b2g_socket`, and none of them exist here.
+## Files
 
-Even with drawing working, video and audio go to the hardware decoders `/dev/dtv/video0` and `/dev/dtv/audio0`, which are not faked. Media playback, where the TV's own bugs tend to be, can't be tested this way. To test web apps, Mozilla's desktop Gecko 34 builds remain the practical choice (see the main README).
-
-## Notes
-
-- `ktrace` on `b2g` produces traces large enough to stall the emulated VM. Trace short runs only.
-- Why FreeBSD 14 and not 9.3: stock FreeBSD 9.3 also uses a 64-bit `time_t` on ARM (only Panasonic's build differs), so it would need the same conversion. It also has no kernel for QEMU's generic ARM board, and the board it can run on (`versatilepb`) has an ARMv5 CPU, while the TV's binaries need ARMv7 with VFP and NEON.
+| File | What it is |
+|---|---|
+| `tvabi.c`, `build.sh` | The library |
+| `run-b2g.sh` | Runs `b2g` inside the VM ([how](../docs/b2g-qemu.md#running-b2g)) |
+| `setup-fonts.sh` | Stand-in fonts for the chroot ([why](../docs/b2g-qemu.md#fonts)) |
+| `tools/` | Scripts for reading the TV's stripped `libxul.so` ([how](../docs/b2g-qemu.md#debugging-a-crash)) |
