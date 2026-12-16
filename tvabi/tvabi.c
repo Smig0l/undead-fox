@@ -1,0 +1,287 @@
+/*
+ * tvabi: run Panasonic's FreeBSD 9.3/ARM userland (32-bit time_t) on a stock
+ * FreeBSD armv7 kernel (64-bit time_t). Preload it in front of the TV's libc:
+ *   env LD_PRELOAD=/tvabi.so chroot /tv <program>
+ * Each wrapper calls libc's own syscall stub (found with RTLD_NEXT) with a
+ * buffer in the kernel's layout, and converts between the two layouts.
+ * Built freestanding: no headers, the structures are spelled out below.
+ */
+typedef int i32; typedef unsigned int u32; typedef long long i64; typedef unsigned short u16;
+typedef unsigned int size_t;
+#define NULL ((void *)0)
+#define RTLD_NEXT ((void *)-1)
+extern void *dlsym(void *, const char *);
+extern int *__error(void);
+extern long __sys_write(int, const void *, size_t);
+
+/* ---------- layouts: 32 = the TV's, k = the kernel's ---------- */
+struct ts32 { i32 s, ns; };
+struct tsk  { i64 s; i32 ns; i32 pad; };
+struct tv32 { i32 s, us; };
+struct tvk  { i64 s; i32 us; i32 pad; };
+
+struct stat32 {           /* 96 bytes */
+  u32 dev, ino; u16 mode, nlink; u32 uid, gid, rdev;
+  struct ts32 atim, mtim, ctim;
+  i64 size, blocks; u32 blksize, flags, gen; i32 lspare;
+  struct ts32 birthtim; u32 pad[2];
+};
+struct statk {            /* freebsd11_stat with 64-bit time_t: 120 bytes */
+  u32 dev, ino; u16 mode, nlink; u32 uid, gid, rdev;
+  struct tsk atim, mtim, ctim;
+  i64 size, blocks; u32 blksize, flags, gen; i32 lspare;
+  struct tsk birthtim;
+};
+struct rusage32 { struct tv32 ut, st; i32 rest[14]; };
+struct rusagek  { struct tvk ut, st; i32 rest[14]; };
+struct itv32 { struct tv32 interval, value; };
+struct itvk  { struct tvk interval, value; };
+struct its32 { struct ts32 interval, value; };
+struct itsk  { struct tsk interval, value; };
+struct umtxtime32 { struct ts32 t; u32 flags, clockid; };
+struct umtxtimek  { struct tsk t; u32 flags, clockid; u32 pad; };
+struct wrusage32 { struct rusage32 self, children; };
+struct wrusagek  { struct rusagek self, children; };
+
+typedef char check1[sizeof(struct stat32) == 96 ? 1 : -1];
+typedef char check2[sizeof(struct statk) == 120 ? 1 : -1];
+typedef char check3[sizeof(struct rusagek) == 88 ? 1 : -1];
+
+static void ts_in(const struct ts32 *a, struct tsk *b) { b->s = a->s; b->ns = a->ns; b->pad = 0; }
+static void ts_out(const struct tsk *a, struct ts32 *b) { b->s = (i32)a->s; b->ns = a->ns; }
+static void tv_in(const struct tv32 *a, struct tvk *b) { b->s = a->s; b->us = a->us; b->pad = 0; }
+static void tv_out(const struct tvk *a, struct tv32 *b) { b->s = (i32)a->s; b->us = a->us; }
+static void ru_out(const struct rusagek *a, struct rusage32 *b) {
+  int i; tv_out(&a->ut, &b->ut); tv_out(&a->st, &b->st);
+  for (i = 0; i < 14; i++) { b->rest[i] = a->rest[i]; }
+}
+static void st_out(const struct statk *a, struct stat32 *b) {
+  b->dev = a->dev; b->ino = a->ino; b->mode = a->mode; b->nlink = a->nlink;
+  b->uid = a->uid; b->gid = a->gid; b->rdev = a->rdev;
+  ts_out(&a->atim, &b->atim); ts_out(&a->mtim, &b->mtim); ts_out(&a->ctim, &b->ctim);
+  b->size = a->size; b->blocks = a->blocks; b->blksize = a->blksize; b->flags = a->flags;
+  b->gen = a->gen; b->lspare = a->lspare; ts_out(&a->birthtim, &b->birthtim);
+  b->pad[0] = b->pad[1] = 0;
+}
+
+static void say(const char *s) { size_t n = 0; while (s[n]) { n++; } __sys_write(2, s, n); }
+
+static void *next(const char *name) {
+  void *p = dlsym(RTLD_NEXT, name);
+  if (!p) { say("tvabi: missing "); say(name); say("\n"); }
+  return p;
+}
+#define REAL(type, name) static __typeof__(type) real; if (!real) { real = (__typeof__(type))next(name); }
+/* name, _name and __sys_name all go to one wrapper. */
+#define ALIASES(fn, a, b, c) \
+  __attribute__((alias(#fn))) __typeof__(fn) a; \
+  __attribute__((alias(#fn))) __typeof__(fn) b; \
+  __attribute__((alias(#fn))) __typeof__(fn) c;
+
+/* ---------- stat family ---------- */
+static int w_stat(const char *p, struct stat32 *sb) {
+  REAL(int (*)(const char *, struct statk *), "__sys_stat");
+  struct statk k; int r = real(p, &k); if (r == 0) { st_out(&k, sb); } return r;
+}
+ALIASES(w_stat, stat, _stat, __sys_stat)
+static int w_lstat(const char *p, struct stat32 *sb) {
+  REAL(int (*)(const char *, struct statk *), "__sys_lstat");
+  struct statk k; int r = real(p, &k); if (r == 0) { st_out(&k, sb); } return r;
+}
+ALIASES(w_lstat, lstat, _lstat, __sys_lstat)
+static int w_fstat(int fd, struct stat32 *sb) {
+  REAL(int (*)(int, struct statk *), "__sys_fstat");
+  struct statk k; int r = real(fd, &k); if (r == 0) { st_out(&k, sb); } return r;
+}
+ALIASES(w_fstat, fstat, _fstat, __sys_fstat)
+static int w_fhstat(const void *fh, struct stat32 *sb) {
+  REAL(int (*)(const void *, struct statk *), "__sys_fhstat");
+  struct statk k; int r = real(fh, &k); if (r == 0) { st_out(&k, sb); } return r;
+}
+ALIASES(w_fhstat, fhstat, _fhstat, __sys_fhstat)
+int fstatat(int fd, const char *p, struct stat32 *sb, int flag) {
+  REAL(int (*)(int, const char *, struct statk *, int), "fstatat");
+  struct statk k; int r = real(fd, p, &k, flag); if (r == 0) { st_out(&k, sb); } return r;
+}
+
+/* ---------- clocks and sleeping ---------- */
+static int w_gettimeofday(struct tv32 *tp, void *tz) {
+  REAL(int (*)(struct tvk *, void *), "__sys_gettimeofday");
+  struct tvk k; int r = real(tp ? &k : NULL, tz); if (r == 0 && tp) { tv_out(&k, tp); } return r;
+}
+ALIASES(w_gettimeofday, gettimeofday, _gettimeofday, __sys_gettimeofday)
+static int w_clock_gettime(int id, struct ts32 *tp) {
+  REAL(int (*)(int, struct tsk *), "__sys_clock_gettime");
+  struct tsk k; int r = real(id, &k); if (r == 0 && tp) { ts_out(&k, tp); } return r;
+}
+ALIASES(w_clock_gettime, clock_gettime, _clock_gettime, __sys_clock_gettime)
+static int w_clock_getres(int id, struct ts32 *tp) {
+  REAL(int (*)(int, struct tsk *), "__sys_clock_getres");
+  struct tsk k; int r = real(id, tp ? &k : NULL); if (r == 0 && tp) { ts_out(&k, tp); } return r;
+}
+ALIASES(w_clock_getres, clock_getres, _clock_getres, __sys_clock_getres)
+static int w_nanosleep(const struct ts32 *rq, struct ts32 *rm) {
+  REAL(int (*)(const struct tsk *, struct tsk *), "__sys_nanosleep");
+  struct tsk a, b; if (rq) { ts_in(rq, &a); }
+  int r = real(rq ? &a : NULL, rm ? &b : NULL);
+  if (rm && (r == 0 || *__error() == 4 /* EINTR */)) { ts_out(&b, rm); }
+  return r;
+}
+ALIASES(w_nanosleep, nanosleep, _nanosleep, __sys_nanosleep)
+static int w_sched_rr(int pid, struct ts32 *tp) {
+  REAL(int (*)(int, struct tsk *), "__sys_sched_rr_get_interval");
+  struct tsk k; int r = real(pid, &k); if (r == 0 && tp) { ts_out(&k, tp); } return r;
+}
+ALIASES(w_sched_rr, sched_rr_get_interval, _sched_rr_get_interval, __sys_sched_rr_get_interval)
+
+/* ---------- waiting for events ---------- */
+static int w_select(int n, void *r_, void *w, void *e, struct tv32 *t) {
+  REAL(int (*)(int, void *, void *, void *, struct tvk *), "__sys_select");
+  struct tvk k; if (t) { tv_in(t, &k); } return real(n, r_, w, e, t ? &k : NULL);
+}
+ALIASES(w_select, select, _select, __sys_select)
+static int w_pselect(int n, void *r_, void *w, void *e, const struct ts32 *t, const void *m) {
+  REAL(int (*)(int, void *, void *, void *, struct tsk *, const void *), "__sys_pselect");
+  struct tsk k; if (t) { ts_in(t, &k); } return real(n, r_, w, e, t ? &k : NULL, m);
+}
+ALIASES(w_pselect, pselect, _pselect, __sys_pselect)
+static int w_kevent(int kq, const void *ch, int nch, void *ev, int nev, const struct ts32 *t) {
+  REAL(int (*)(int, const void *, int, void *, int, struct tsk *), "__sys_kevent");
+  struct tsk k; if (t) { ts_in(t, &k); } return real(kq, ch, nch, ev, nev, t ? &k : NULL);
+}
+ALIASES(w_kevent, kevent, _kevent, __sys_kevent)
+static int w_sigtimedwait(const void *set, void *info, const struct ts32 *t) {
+  REAL(int (*)(const void *, void *, struct tsk *), "__sys_sigtimedwait");
+  struct tsk k; if (t) { ts_in(t, &k); } return real(set, info, t ? &k : NULL);
+}
+ALIASES(w_sigtimedwait, sigtimedwait, _sigtimedwait, __sys_sigtimedwait)
+static int w_ksem_timedwait(long id, const struct ts32 *t) {
+  REAL(int (*)(long, struct tsk *), "__sys_ksem_timedwait");
+  struct tsk k; if (t) { ts_in(t, &k); } return real(id, t ? &k : NULL);
+}
+ALIASES(w_ksem_timedwait, ksem_timedwait, _ksem_timedwait, __sys_ksem_timedwait)
+static int w_thr_suspend(const struct ts32 *t) {
+  REAL(int (*)(struct tsk *), "__sys_thr_suspend");
+  struct tsk k; if (t) { ts_in(t, &k); } return real(t ? &k : NULL);
+}
+ALIASES(w_thr_suspend, thr_suspend, _thr_suspend, __sys_thr_suspend)
+static int w_aio_suspend(const void *l, int n, const struct ts32 *t) {
+  REAL(int (*)(const void *, int, struct tsk *), "__sys_aio_suspend");
+  struct tsk k; if (t) { ts_in(t, &k); } return real(l, n, t ? &k : NULL);
+}
+ALIASES(w_aio_suspend, aio_suspend, _aio_suspend, __sys_aio_suspend)
+static long w_aio_waitcomplete(void **cb, struct ts32 *t) {
+  REAL(long (*)(void **, struct tsk *), "__sys_aio_waitcomplete");
+  struct tsk k; if (t) { ts_in(t, &k); } return real(cb, t ? &k : NULL);
+}
+ALIASES(w_aio_waitcomplete, aio_waitcomplete, _aio_waitcomplete, __sys_aio_waitcomplete)
+static int w_kmq_send(int d, const char *m, size_t l, unsigned p, const struct ts32 *t) {
+  REAL(int (*)(int, const char *, size_t, unsigned, struct tsk *), "__sys_kmq_timedsend");
+  struct tsk k; if (t) { ts_in(t, &k); } return real(d, m, l, p, t ? &k : NULL);
+}
+ALIASES(w_kmq_send, kmq_timedsend, _kmq_timedsend, __sys_kmq_timedsend)
+static int w_kmq_recv(int d, char *m, size_t l, unsigned *p, const struct ts32 *t) {
+  REAL(int (*)(int, char *, size_t, unsigned *, struct tsk *), "__sys_kmq_timedreceive");
+  struct tsk k; if (t) { ts_in(t, &k); } return real(d, m, l, p, t ? &k : NULL);
+}
+ALIASES(w_kmq_recv, kmq_timedreceive, _kmq_timedreceive, __sys_kmq_timedreceive)
+
+/* Thread locks. Ops whose uaddr2 is a timeout; uaddr1 is its size, except for CV_WAIT. */
+static int w_umtx_op(void *obj, int op, unsigned long val, void *a1, void *a2) {
+  REAL(int (*)(void *, int, unsigned long, void *, void *), "__sys__umtx_op");
+  struct umtxtimek ut; struct tsk ts;
+  if (a2) switch (op) {
+    case 8: /* CV_WAIT: a1 is the mutex, a2 a timespec */
+      ts_in((const struct ts32 *)a2, &ts); return real(obj, op, val, a1, &ts);
+    case 0: case 2: case 5: case 11: case 12: case 13: case 15: case 17: case 19:
+      if ((unsigned long)a1 > sizeof(struct ts32)) {
+        const struct umtxtime32 *u = (const struct umtxtime32 *)a2;
+        ts_in(&u->t, &ut.t); ut.flags = u->flags; ut.clockid = u->clockid; ut.pad = 0;
+        return real(obj, op, val, (void *)sizeof(ut), &ut);
+      }
+      ts_in((const struct ts32 *)a2, &ts);
+      return real(obj, op, val, (void *)sizeof(ts), &ts);
+  }
+  return real(obj, op, val, a1, a2);
+}
+ALIASES(w_umtx_op, _umtx_op, __umtx_op, __sys__umtx_op)
+
+/* ---------- process accounting and timers ---------- */
+static int w_getrusage(int who, struct rusage32 *ru) {
+  REAL(int (*)(int, struct rusagek *), "__sys_getrusage");
+  struct rusagek k; int r = real(who, &k); if (r == 0 && ru) { ru_out(&k, ru); } return r;
+}
+ALIASES(w_getrusage, getrusage, _getrusage, __sys_getrusage)
+static int w_wait4(int pid, int *st, int opt, struct rusage32 *ru) {
+  REAL(int (*)(int, int *, int, struct rusagek *), "__sys_wait4");
+  struct rusagek k; int r = real(pid, st, opt, ru ? &k : NULL); if (r > 0 && ru) { ru_out(&k, ru); } return r;
+}
+ALIASES(w_wait4, wait4, _wait4, __sys_wait4)
+static int w_wait6(int idtype, i64 id, int *st, int opt, struct wrusage32 *wr, void *info) {
+  REAL(int (*)(int, i64, int *, int, struct wrusagek *, void *), "__sys_wait6");
+  struct wrusagek k; int r = real(idtype, id, st, opt, wr ? &k : NULL, info);
+  if (r > 0 && wr) { ru_out(&k.self, &wr->self); ru_out(&k.children, &wr->children); }
+  return r;
+}
+ALIASES(w_wait6, wait6, _wait6, __sys_wait6)
+static int w_getitimer(int which, struct itv32 *v) {
+  REAL(int (*)(int, struct itvk *), "__sys_getitimer");
+  struct itvk k; int r = real(which, &k);
+  if (r == 0 && v) { tv_out(&k.interval, &v->interval); tv_out(&k.value, &v->value); } return r;
+}
+ALIASES(w_getitimer, getitimer, _getitimer, __sys_getitimer)
+static int w_setitimer(int which, const struct itv32 *v, struct itv32 *o) {
+  REAL(int (*)(int, struct itvk *, struct itvk *), "__sys_setitimer");
+  struct itvk a, b; if (v) { tv_in(&v->interval, &a.interval); tv_in(&v->value, &a.value); }
+  int r = real(which, v ? &a : NULL, o ? &b : NULL);
+  if (r == 0 && o) { tv_out(&b.interval, &o->interval); tv_out(&b.value, &o->value); } return r;
+}
+ALIASES(w_setitimer, setitimer, _setitimer, __sys_setitimer)
+static int w_ktimer_settime(int id, int fl, const struct its32 *v, struct its32 *o) {
+  REAL(int (*)(int, int, struct itsk *, struct itsk *), "__sys_ktimer_settime");
+  struct itsk a, b; if (v) { ts_in(&v->interval, &a.interval); ts_in(&v->value, &a.value); }
+  int r = real(id, fl, v ? &a : NULL, o ? &b : NULL);
+  if (r == 0 && o) { ts_out(&b.interval, &o->interval); ts_out(&b.value, &o->value); } return r;
+}
+ALIASES(w_ktimer_settime, ktimer_settime, _ktimer_settime, __sys_ktimer_settime)
+static int w_ktimer_gettime(int id, struct its32 *v) {
+  REAL(int (*)(int, struct itsk *), "__sys_ktimer_gettime");
+  struct itsk k; int r = real(id, &k);
+  if (r == 0 && v) { ts_out(&k.interval, &v->interval); ts_out(&k.value, &v->value); } return r;
+}
+ALIASES(w_ktimer_gettime, ktimer_gettime, _ktimer_gettime, __sys_ktimer_gettime)
+
+/* ---------- file times ---------- */
+#define UTIMES(fn, sys, T) \
+  static int fn(T a, const struct tv32 *t) { \
+    REAL(int (*)(T, struct tvk *), sys); \
+    struct tvk k[2]; if (t) { tv_in(&t[0], &k[0]); tv_in(&t[1], &k[1]); } \
+    return real(a, t ? k : NULL); }
+UTIMES(w_utimes, "__sys_utimes", const char *)
+ALIASES(w_utimes, utimes, _utimes, __sys_utimes)
+UTIMES(w_lutimes, "__sys_lutimes", const char *)
+ALIASES(w_lutimes, lutimes, _lutimes, __sys_lutimes)
+UTIMES(w_futimes, "__sys_futimes", int)
+ALIASES(w_futimes, futimes, _futimes, __sys_futimes)
+int futimesat(int fd, const char *p, const struct tv32 *t) {
+  REAL(int (*)(int, const char *, struct tvk *), "futimesat");
+  struct tvk k[2]; if (t) { tv_in(&t[0], &k[0]); tv_in(&t[1], &k[1]); }
+  return real(fd, p, t ? k : NULL);
+}
+
+/* ---------- sysctl: kern.boottime is a timeval ---------- */
+static int w_sysctl(const int *name, u32 n, void *old, size_t *oldlen, const void *nw, size_t newlen) {
+  REAL(int (*)(const int *, u32, void *, size_t *, const void *, size_t), "__sys___sysctl");
+  if (n == 2 && name[0] == 1 && name[1] == 21 && oldlen) {
+    struct tvk k; size_t l = sizeof(k);
+    int r = real(name, n, old ? &k : NULL, &l, nw, newlen);
+    if (r == 0 && old) {
+      if (*oldlen < sizeof(struct tv32)) { *__error() = 12; return -1; }
+      tv_out(&k, (struct tv32 *)old);
+    }
+    *oldlen = sizeof(struct tv32);
+    return r;
+  }
+  return real(name, n, old, oldlen, nw, newlen);
+}
+ALIASES(w_sysctl, __sysctl, ___sysctl, __sys___sysctl)
