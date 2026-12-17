@@ -333,9 +333,11 @@ static int fake_ioctl(const char *dev, unsigned long cmd, void *arg, int *ret) {
 }
 
 static void hook_screen(void);
+static void guard_append(void);
 static int w_open(const char *path, int flags, int mode) {
   REAL(int (*)(const char *, int, int), "__sys_open");
   int i;
+  if (path && starts(path, "/dev/tube_gen")) { guard_append(); }
   for (i = 0; path && FAKE_PREFIX[i]; i++) {
     if (!starts(path, FAKE_PREFIX[i])) { continue; }
     hook_screen();
@@ -559,6 +561,52 @@ static void hook_screen(void) {
   if (mprotect((void *)((u32)vt & ~0xfffu), 0x2000, 3)) { say("tvabi: mprotect failed, no screen\n"); return; }
   *(void **)(vt + SLOT_START) = (void *)start_remote_drawing;
   *(void **)(vt + SLOT_END) = (void *)end_remote_drawing;
+}
+
+/* ---------- no hardware video decoder: an error instead of a crash ----------
+ * A media decoder that can't get a hardware tube (/dev/tube_gen, missing here) makes
+ * Gecko shut the MediaSource's track buffer down, and the next append calls through
+ * its null mParentDecoder (docs/b2g-qemu.md, "yt-tv and the MSE crash"). This makes
+ * TrackBuffer::AppendData return false for such a buffer, which Gecko reports to the
+ * page as a decode error. Installed when the tube is first asked for, which is before
+ * the buffer is shut down.
+ */
+#define XUL_APPEND_DATA 0x116e540u    /* TrackBuffer::AppendData */
+extern int sysarch(int, void *);
+__attribute__((used, visibility("hidden"))) u32 append_data_rest;
+extern void append_data_guard(void) __attribute__((visibility("hidden")));
+__asm__(
+  ".text\n.arm\n.p2align 2\n.hidden append_data_guard\n.globl append_data_guard\n"
+  ".type append_data_guard,%function\nappend_data_guard:\n"
+  "  ldr ip, [r0, #0x1c]\n"          /* mParentDecoder */
+  "  cmp ip, #0\n"
+  "  moveq r0, #0\n"
+  "  bxeq lr\n"
+  "  push {r4, r5, r6, r7, r8, r9, r10, r11, lr}\n"   /* the two instructions replaced */
+  "  sub sp, sp, #0x44\n"
+  "  ldr ip, 2f\n"
+  "1: ldr pc, [pc, ip]\n"
+  "2: .word append_data_rest - (1b + 8)\n");
+
+static void guard_append(void) {
+  static int done;
+  if (done) { return; }
+  done = 1;
+  void *h = dlopen("/usr/local/b2g/libxul.so", 0x2001 /* RTLD_NOLOAD | RTLD_LAZY */);
+  char *vt = h ? dlsym(h, "_ZTV8nsWindow") : NULL;
+  u32 *f = (u32 *)((u32)vt - XUL_VTABLE + XUL_APPEND_DATA);
+  if (!vt || ((u32)vt - XUL_VTABLE) & 0xfff || f[0] != 0xe92d4ff0 || f[1] != 0xe24dd044) {
+    say("tvabi: not the libxul this was made for, no append guard\n"); return;
+  }
+  void *page = (void *)((u32)f & ~0xfffu);
+  if (mprotect(page, 0x1000, 7)) { say("tvabi: mprotect failed, no append guard\n"); return; }
+  append_data_rest = (u32)(f + 2);
+  f[1] = (u32)append_data_guard;
+  f[0] = 0xe51ff004;                  /* ldr pc, [pc, #-4] */
+  struct { u32 addr, len; } sync = { (u32)f, 8 };
+  sysarch(0 /* ARM_SYNC_ICACHE */, &sync);
+  mprotect(page, 0x1000, 5);
+  say("tvabi: appends to a dead track buffer now fail instead of crashing\n");
 }
 
 /* ---------- debugging: TVABI_NO_CRASH_HANDLER=1 ----------

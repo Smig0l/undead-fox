@@ -1,7 +1,8 @@
 // Appends an fMP4 (init segment, then each fragment, three times over) to a
 // MediaSource, waiting a few seconds between appends, and reports what the
 // media element and MediaSource say before each append. On the emulated TV the
-// content process crashes on the first fragment: see docs/b2g-qemu.md.
+// content process crashed on the first fragment; with tvabi's guard each append
+// fires an error instead: see docs/b2g-qemu.md.
 // Copy apps/yt-tv/js/mods.js next to index.html to run it with yt-tv's hooks.
 window.addEventListener('load', function () {
   var out = document.getElementById('out'), v = document.getElementById('v'), n = 0;
