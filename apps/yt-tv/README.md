@@ -66,6 +66,7 @@ node deploy.js <TV-IP> --uninstall yt-tv.dev      # to remove it
 | `yt-tv: page: video loadstart/loadedmetadata/error code=N/…` | Player events, with time, size and buffered range. |
 | `yt-tv: page: MediaSource addSourceBuffer <type>`, `SourceBuffer … threw …` | Video formats as the player sets them up, and failed appends. A new type in the middle of a video points to an ad switching format. |
 | `yt-tv: page: MediaSource sourceopen/sourceended/sourceclose event` | The player opening and closing a MediaSource. At an ad break, look for a `sourceclose` and a new `addSourceBuffer` just before the crash. |
+| `yt-tv: page: sources: …; in use: <n> (…) at <time> ms` | A `<video>` got or lost its source, or a new format started (`init segment`), with every element that has a source at that moment. `in use: 2` just before a crash points to an ad in a second `<video>`, when no hardware decoder is left. `in use: 1` with a switch or an init segment just before points to a decoder freed too late, or to the format change. |
 | `yt-tv: page: SourceBuffer … appendBuffer refused: …` | An append the MSE spec forbids (MediaSource not open, buffer removed, video in error) was refused with `InvalidStateError` instead of reaching the TV's Gecko, which can crash on it. |
 | `yt-tv: page: page called window.close()` | YouTube closed itself; the app closes with it. |
 | `yt-tv: frame: error type=fatal` | The YouTube frame's process crashed. |

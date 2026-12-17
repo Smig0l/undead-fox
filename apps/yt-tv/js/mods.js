@@ -91,7 +91,7 @@
   // Kept before the requests section replaces it.
   var nativeOpen = XMLHttpRequest.prototype.open;
   var reported = 0;
-  var MAX_REPORTS = 1000; // per page load, in case something repeats endlessly
+  var MAX_REPORTS = 5000; // per page load, in case something repeats endlessly
 
   // One request per line, sent at once: if the app crashes, what came just
   // before is what matters.
@@ -237,9 +237,83 @@
     var createObjectURL = URL.createObjectURL;
     URL.createObjectURL = function (obj) {
       var url = createObjectURL.apply(this, arguments);
-      if (obj instanceof MS) { obj._ytTvUrl = url; }
+      if (obj instanceof MS) {
+        obj._ytTvUrl = url;
+        if (!obj._ytTvId) { trackSource(obj); }
+        sourceNames[url] = 'MediaSource ' + obj._ytTvId;
+      }
       return url;
     };
+  }
+
+  /* ---------- which elements have a source ---------- */
+
+  // Every media element with a source may hold one of the TV's hardware video
+  // decoders, and a new one that gets none crashes the app. So each change is
+  // logged with all the elements that have a source at that moment. Only names
+  // are kept here, never the elements: a reference would keep a dropped element,
+  // and its decoder, alive.
+  var started = Date.now(), elements = 0, mediaSources = 0;
+  var sourceNames = {};   // object URL -> 'MediaSource 3'
+  var holders = {};       // 'video 1' -> the name of its source
+
+  function reportSources(text) {
+    var list = Object.keys(holders).map(function (name) { return name + ': ' + holders[name]; });
+    report('sources: ' + text + '; in use: ' + list.length + (list.length ? ' (' + list.join(', ') + ')' : '') +
+      ' at ' + (Date.now() - started) + ' ms');
+  }
+
+  function trackSource(source) {
+    var name = 'MediaSource ' + (source._ytTvId = ++mediaSources);
+    source.addEventListener('sourceclose', function () {
+      Object.keys(holders).forEach(function (el) { if (holders[el] === name) { delete holders[el]; } });
+      reportSources(name + ' closed');
+    });
+  }
+
+  function elementName(el) {
+    if (!el._ytTvName) { el._ytTvName = el.tagName.toLowerCase() + ' ' + (++elements); }
+    return el._ytTvName;
+  }
+
+  function sourceSet(el, url) {
+    var name = elementName(el);
+    if (!url) { reportSources(name + ' src emptied'); return; }
+    holders[name] = sourceNames[url] || 'other URL';
+    reportSources(name + ' gets ' + holders[name]);
+  }
+
+  var Media = root.HTMLMediaElement && HTMLMediaElement.prototype;
+  var src = Media && Object.getOwnPropertyDescriptor(Media, 'src');
+  if (src && src.set && src.configurable) {
+    Object.defineProperty(Media, 'src', {
+      configurable: true, enumerable: src.enumerable, get: src.get,
+      set: function (url) { sourceSet(this, String(url)); src.set.call(this, url); }
+    });
+    Media.setAttribute = function (name, value) {
+      if (String(name).toLowerCase() === 'src') { sourceSet(this, String(value)); }
+      return Element.prototype.setAttribute.apply(this, arguments);
+    };
+    Media.removeAttribute = function (name) {
+      if (String(name).toLowerCase() === 'src') { reportSources(elementName(this) + ' src removed'); }
+      return Element.prototype.removeAttribute.apply(this, arguments);
+    };
+    var load = Media.load;
+    Media.load = function () {      // without a src, this lets the old source go
+      var name = elementName(this), result = load.apply(this, arguments);
+      if (!this.getAttribute('src')) { delete holders[name]; }
+      reportSources(name + ' load()');
+      return result;
+    };
+  }
+
+  // An init segment starts a new format, for which Gecko may create another decoder.
+  function isInitSegment(data) {
+    try {
+      var b = new Uint8Array(data.buffer || data, data.byteOffset || 0, Math.min(8, data.byteLength));
+      var box = String.fromCharCode(b[4], b[5], b[6], b[7]);
+      return box === 'ftyp' || box === 'moov' || (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3);
+    } catch (e) { return false; }
   }
 
   function mediaElementOf(source) {
@@ -289,6 +363,9 @@
         if (stale) {
           report(label + ' ' + name + ' refused: ' + stale);
           throw invalidState(label + ' ' + name + ': ' + stale);
+        }
+        if (name === 'appendBuffer' && isInitSegment(arguments[0])) {
+          reportSources(label + ' init segment for MediaSource ' + (source && source._ytTvId));
         }
         try { return fn.apply(this, arguments); } catch (e) {
           report(label + ' ' + name + ' threw ' + e);
