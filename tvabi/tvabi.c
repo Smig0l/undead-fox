@@ -325,19 +325,77 @@ static int log_on(void) {
   return !quiet;
 }
 
+/* ---------- fake video path: TVABI_DECODERS=<n> ----------
+ * Lets Gecko set up a hardware decoder, so a MediaSource takes data. Nothing is
+ * decoded: the data is thrown away, no event ever comes and the clock stays at 0.
+ * Opening /dev/dtv/video0 and calling ioctl 'v' 1 gives a decoder's number, which is
+ * then opened as /dev/dtv/video<number>; audio ('a' 1) and stream ('s' 1) work the
+ * same way. Each process gets at most <n> video decoders at a time, and then
+ * number -1, which Gecko takes as "none free". How many the TV has isn't known.
+ * Gecko waits for events on these descriptors, so they are pipes that stay silent.
+ * Without TVABI_DECODERS there is no decoder: these devices don't exist.
+ */
+static const char *const AV_PREFIX[] = { "/dev/tube_gen", "/dev/dtv/video", "/dev/dtv/audio",
+  "/dev/dtv/stream", "/dev/dtv/aterm", NULL };
+extern int pipe(int *);
+static int av_peer[MAX_FD];           /* the pipe's other end */
+static int av_videos;                 /* video decoders in use */
+static int av_next;
+
+static int av_limit(void) {
+  static int n = -1;
+  if (n < 0) { const char *v = getenv("TVABI_DECODERS"); n = v && *v >= '0' && *v <= '9' ? *v - '0' : 0; }
+  return n;
+}
+static int is_av(const char *path) {
+  int i;
+  for (i = 0; AV_PREFIX[i]; i++) { if (starts(path, AV_PREFIX[i])) { return 1; } }
+  return 0;
+}
+/* A decoder, not the control device video0. */
+static int is_decoder(const char *path) { return starts(path, "/dev/dtv/video") && path[14] != '0'; }
+static void av_say(const char *what, const char *dev) {
+  say("tvabi: av "); say(what); say(" "); say(dev); say(" decoders="); dec(av_videos); say("\n");
+}
+
 /* Returns 1 if handled, with the result in *ret. */
 static int fake_ioctl(const char *dev, unsigned long cmd, void *arg, int *ret) {
-  (void)dev; (void)cmd; (void)arg;
   *ret = 0;
+  if (!is_av(dev)) { return 1; }
+  i32 *out = (i32 *)arg;
+  switch ((u32)cmd) {
+    case 0xc12c7601u:                 /* video: get a decoder */
+      out[0] = av_videos < av_limit() ? 1 + __sync_fetch_and_add(&av_next, 1) % 9 : -1;
+      if (out[0] < 0) { av_say("no free decoder", dev); }
+      break;
+    case 0xc0e06101u: case 0xc0787301u:   /* audio, stream: get one */
+      out[0] = 1; break;
+    case 0xc0106102u: out[1] = out[0]; break;       /* aterm: get one */
+    case 0x40f87402u: out[0] = 1 + __sync_fetch_and_add(&av_next, 1); break;  /* tube: its id */
+    default: break;
+  }
   return 1;
 }
 
 static void hook_screen(void);
 static void guard_append(void);
+static char av_name[MAX_FD][32];
+static int real_close(int fd) { REAL(int (*)(int), "__sys_close"); return real(fd); }
 static int w_open(const char *path, int flags, int mode) {
   REAL(int (*)(const char *, int, int), "__sys_open");
   int i;
   if (path && starts(path, "/dev/tube_gen")) { guard_append(); }
+  if (path && av_limit() && is_av(path)) {
+    int p[2];
+    if (pipe(p)) { return -1; }
+    if (p[0] >= MAX_FD || p[1] >= MAX_FD) { real_close(p[0]); real_close(p[1]); *__error() = 24 /* EMFILE */; return -1; }
+    for (i = 0; i < 31 && path[i]; i++) { av_name[p[0]][i] = path[i]; }
+    av_name[p[0]][i] = 0;
+    av_peer[p[0]] = p[1];
+    if (is_decoder(path)) { __sync_fetch_and_add(&av_videos, 1); av_say("open", path); }
+    fake_name[p[0]] = av_name[p[0]];
+    return p[0];
+  }
   for (i = 0; path && FAKE_PREFIX[i]; i++) {
     if (!starts(path, FAKE_PREFIX[i])) { continue; }
     hook_screen();
@@ -359,6 +417,10 @@ static int w_close(int fd) {
   REAL(int (*)(int), "__sys_close");
   if (is_fake(fd)) {
     if (log_on()) { say("tvabi: close "); say(fake_name[fd]); say("\n"); }
+    if (is_av(fake_name[fd])) {
+      if (is_decoder(fake_name[fd])) { __sync_fetch_and_sub(&av_videos, 1); av_say("close", fake_name[fd]); }
+      real(av_peer[fd]);
+    }
     fake_name[fd] = NULL;
   }
   return real(fd);
@@ -381,6 +443,15 @@ static int w_ioctl(int fd, unsigned long cmd, void *arg) {
   return ret;
 }
 ALIASES(w_ioctl, ioctl, _ioctl, __sys_ioctl)
+
+/* Media data written to the fake stream device is dropped. */
+static long w_write(int fd, const void *buf, size_t n) {
+  REAL(long (*)(int, const void *, size_t), "__sys_write");
+  if (is_fake(fd) && is_av(fake_name[fd])) { return (long)n; }
+  return real(fd, buf, n);
+}
+__attribute__((alias("w_write"))) __typeof__(w_write) write;
+__attribute__((alias("w_write"))) __typeof__(w_write) _write;
 
 static void *w_mmap(void *addr, size_t len, int prot, int flags, int fd, i64 off) {
   REAL(void *(*)(void *, size_t, int, int, int, i64), "mmap");
@@ -564,12 +635,13 @@ static void hook_screen(void) {
 }
 
 /* ---------- no hardware video decoder: an error instead of a crash ----------
- * A media decoder that can't get a hardware tube (/dev/tube_gen, missing here) makes
- * Gecko shut the MediaSource's track buffer down, and the next append calls through
+ * A media decoder that can't get a hardware video decoder (/dev/dtv/video0) makes Gecko
+ * shut the MediaSource's track buffer down, and the next append calls through
  * its null mParentDecoder (docs/b2g-qemu.md, "yt-tv and the MSE crash"). This makes
  * TrackBuffer::AppendData return false for such a buffer, which Gecko reports to the
  * page as a decode error. Installed when the tube is first asked for, which is before
- * the buffer is shut down.
+ * the decoder is, and so before the buffer is shut down. TVABI_NO_APPEND_GUARD=1
+ * leaves the crash in.
  */
 #define XUL_APPEND_DATA 0x116e540u    /* TrackBuffer::AppendData */
 extern int sysarch(int, void *);
@@ -592,6 +664,8 @@ static void guard_append(void) {
   static int done;
   if (done) { return; }
   done = 1;
+  const char *off = getenv("TVABI_NO_APPEND_GUARD");
+  if (off && *off == '1') { return; }
   void *h = dlopen("/usr/local/b2g/libxul.so", 0x2001 /* RTLD_NOLOAD | RTLD_LAZY */);
   char *vt = h ? dlsym(h, "_ZTV8nsWindow") : NULL;
   u32 *f = (u32 *)((u32)vt - XUL_VTABLE + XUL_APPEND_DATA);

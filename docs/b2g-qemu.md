@@ -159,6 +159,8 @@ env -i HOME=/tmp \
 | `CA_B64` | A file with a base64 DER certificate that Gecko then trusts for HTTPS, for networks whose proxy re-signs TLS (the script). It's added for the session only, not saved in the profile. |
 | `TRACE=1` | Run under `ktrace` (the script). Keep the run short: see [the warning](#debugging-a-crash). |
 | `TVABI_QUIET=1` | No `tvabi:` lines |
+| `TVABI_DECODERS=<n>` | Fakes the hardware decoder, with `n` available: see [The fake decoder](#the-fake-decoder) |
+| `TVABI_NO_APPEND_GUARD=1` | Turns off [the guard](#yt-tv-and-the-mse-crash) against the MSE crash |
 | `TVABI_NO_CRASH_HANDLER=1` | Gecko's SIGSEGV/SIGBUS handlers aren't installed, so core dumps show the real fault |
 
 A good run prints:
@@ -352,13 +354,15 @@ Get string addresses with `strings -t x`. `32a9c0` and `1b129f0` are libxul's `.
 
 yt-tv crashes on the TV when an ad starts. In the emulator, yt-tv gets as far as the watch page: it loads YouTube's TV site through its proxy, filters the ads out of the player response (`removed ad: adPlacements`), and the player creates its MediaSource and adds an `avc1` and an `mp4a` source buffer. Then the app's process dies with SIGSEGV. [`tvabi/msetest`](../tvabi/msetest/) reproduces it without YouTube: it appends an fMP4 init segment, then fragments. It crashed on the first fragment every time, until tvabi got the guard described below.
 
-**What happens.** The first append, the init segment, creates the media decoder. Its initialization asks Panasonic's video path for a hardware "tube" (`/dev/tube_gen`, through helpers built into `libxul`). The emulator doesn't have one:
+**What happens.** The first append, the init segment, creates the media decoder. Its initialization (`MhsDtvAvDriver`) first asks for a "tube" (`/dev/tube_gen`, through helpers built into `libxul`), then for a hardware video decoder (`/dev/dtv/video0`). The emulator has neither. The log only shows the tube:
 
 ```
 tube_create: No such file or directory
 tube_get_id: Bad file descriptor
 tube_set_genid_prio: Bad file descriptor
 ```
+
+The tube isn't what matters: that step (libxul `0x11a7de4`) returns success even when every call fails. The next one (`0x11a805c`) returns `NS_ERROR_FAILURE` when it can't open a video decoder, and logs nothing.
 
 Gecko then shuts the MediaSource's track buffer down without saying so to the page. `loadedmetadata` still fires, and before the next append, JS sees nothing wrong: the MediaSource is `open`, `video.error` is null, `readyState` is 3. The next `appendBuffer` crashes on the main thread in `TrackBuffer::AppendDataToCurrentResource` (libxul `0x116bd0c`): it calls `mParentDecoder->NotifyBytesDownloaded()`, and `mParentDecoder` is null. The core shows the track buffer as `TrackBuffer::Shutdown()` leaves it: no task queue, no decoders, no parent decoder, but `mCurrentDecoder` still set. Appends run from a runnable (`appendBuffer` is asynchronous, as in Gecko 35), with the data copied, so the page can't catch the crash with try/catch.
 
@@ -373,7 +377,41 @@ Gecko then shuts the MediaSource's track buffer down without saying so to the pa
 
 **The guard in tvabi.** When the tube is first asked for, `guard_append` in [`tvabi.c`](../tvabi/tvabi.c) patches the start of `TrackBuffer::AppendData` to return false if `mParentDecoder` is null. Gecko then fires `error` on the SourceBuffer and ends the MediaSource, as for any decode error. `msetest` keeps running, and yt-tv retries, then shows YouTube's error screen. To reproduce the original crash, remove the `guard_append()` call in `w_open`. The TV's own libxul isn't changed by this.
 
-**What it suggests for the TV.** On the TV the tube exists and videos play, so this exact cause is the emulator's. But the bug isn't: **whenever the decoder can't get its hardware tube, the next append kills the app**, with no JS-visible warning. At an ad break, YouTube's player switches the video element to another MediaSource (the ad, then back). If the new decoder asks for a tube before the old decoder has released its own, `tube_create` fails, and the next append crashes exactly when the ad starts. This is a hypothesis: it fits the crash and the code, but it needs the TV's log to confirm (two MediaSources in quick succession, the crash right after the first `addSourceBuffer` of the second).
+**What it suggests for the TV.** On the TV videos play, so a missing decoder is the emulator's problem. But the bug isn't: **whenever Gecko can't get a hardware video decoder, the next append kills the app**, with no JS-visible warning. [The fake decoder](#the-fake-decoder) shows when that can happen around an ad.
+
+### The fake decoder
+
+`TVABI_DECODERS=<n>` makes tvabi fake the tube, video, audio, stream and timer (`aterm`) devices, with at most `n` video decoders in use per process (9 at most). Gecko then sets its decoder up and takes the data, but **nothing plays**: the data is dropped, no event comes, and the clock stays at 0. `TVABI_NO_APPEND_GUARD=1` turns the guard off, so a missing decoder crashes as on the TV. `tvabi: av` lines in `/tmp/b2g.out` show decoders opening and closing.
+
+```sh
+B2G_ENV='TVABI_DECODERS=1 TVABI_NO_APPEND_GUARD=1' tvabi/start.sh
+```
+
+A throwaway test app (not in this repo) went from one MediaSource to another and back, like an ad break, 5 times in each of three ways:
+
+| Way | 1 decoder, no guard | 2 decoders, no guard | 1 decoder, guard |
+|---|---|---|---|
+| Drop the source, wait 1 s, attach the new one | fine | fine | fine |
+| Give the same `<video>` a new source at once | fine | fine | fine |
+| Ad in a second `<video>`, the first keeps its source | **crash, first round** | fine | append errors, no crash |
+
+So on one `<video>`, Gecko closes the old decoder before it opens the next, and switching quickly isn't enough to crash. A second `<video>` with its own MediaSource is, when no decoder is left. Two things the emulator can't tell: how many decoders the TV has, and whether its driver frees one as soon as it's closed. If it takes a moment, switching on the same `<video>` could fail too. In yt-tv with 2 decoders, opening three videos, switching between them and YouTube's own retries never used more than one at a time. Ads weren't covered: yt-tv removes them, and with the clock at 0 a mid-video ad never starts.
+
+The devices, as `libxul` uses them:
+
+| Device | ioctl | Does |
+|---|---|---|
+| `/dev/tube_gen` | `'t'` 2 | Returns 248 bytes; the first word is the tube's id |
+| | `'t'` 1, 0 | Clear, set the generation id |
+| | `'t'` 6, 8, 12 | Set priorities: generation id, property, 3D |
+| `/dev/dtv/video0` | `'v'` 1 | Get a decoder: 300 bytes, the first word returns its number (negative: none), then opened as `/dev/dtv/video<number>` |
+| `/dev/dtv/video<n>` | `'v'` 2 | Commands (play, stop and so on) |
+| `/dev/dtv/audio0` | `'a'` 1 | The same for audio, 224 bytes; `'a'` 2 is its commands |
+| `/dev/dtv/stream0` | `'s'` 1 | The same for the data stream, 120 bytes |
+| `/dev/dtv/stream<n>` | `'s'` 21 | Describes the next chunk (timestamps, encryption), whose data follows with `write()` |
+| `/dev/dtv/aterm0` | `'a'` 2 | Opens one of five timers; the number comes back in the second word |
+
+Gecko waits on all of them for events with libevent, then reads each event with an ioctl.
 
 **In yt-tv.** [`mods.js`](../apps/yt-tv/js/mods.js) now refuses appends that the MSE spec says must throw `InvalidStateError` (MediaSource not `open`, buffer removed, media element in error), logs `MediaSource sourceopen/sourceended/sourceclose` and each refusal. That guards one way into the dead track buffer, a closed MediaSource, but **not the one the emulator shows**, where nothing is visible to JS. The emulator run with the guard crashed the same way.
 
@@ -396,4 +434,4 @@ For checking web apps quickly, Mozilla's desktop Gecko 34 builds remain the prac
 
 ## Next steps
 
-1. **A fake tube.** A `/dev/tube_gen` in tvabi that allows one tube at a time would let the emulator play the ad switch: with `msetest` switching between two MediaSources, it would show whether a second `tube_create` before the first tube is released gives the crash, and test a fix in yt-tv (detach the old MediaSource and wait before attaching the new one).
+1. **The ad crash.** Find out whether YouTube's player attaches a second `<video>` at an ad, by logging it in yt-tv's `mods.js` on the TV. If it does, have yt-tv drop the first one's source before the second gets its own.
