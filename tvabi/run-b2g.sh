@@ -26,16 +26,26 @@ fi
 # daemon writes; /work links to /auto/work. 10.0.2.3 is QEMU's resolver.
 [ -s /tv/auto/work/resolv.conf ] || { mkdir -p /tv/auto/work && echo 'nameserver 10.0.2.3' > /tv/auto/work/resolv.conf; }
 
+# The QEMU screen (vm.sh's bochs-display): tvabi draws b2g's frames on it through
+# /dev/mem. No driver claims the card, so its memory decoding is switched on here.
+TVABI_FB=
+CARD=$(pciconf -l | awk '/device=0x1111/ { sub(/:$/, "", $1); sub(/.*@/, "", $1); print $1 }')
+if [ -n "$CARD" ]; then
+  pciconf -w -h $CARD 4 $(printf '0x%x' $(( 0x$(pciconf -r -h $CARD 4) | 2 )))
+  TVABI_FB=$(pciconf -lb $CARD | sed -n 's/.*base \(0x[0-9a-f]*\),.*/\1/p' | paste -sd, -)
+fi
+echo "[screen: ${TVABI_FB:-none}]"
+
 # The TV's own arguments (from tvsh), plus Marionette on port 2828.
 : ${B2G_ARGS:=-profile /usr/local/b2g/profile -cnode 1 -cnode-mouse 2 -marionette}
 rm -f /tmp/kt.out /tmp/b2g.out /tv/b2g.core
 cd /
 KT=; [ -n "$TRACE" ] && KT="ktrace -i ${KTFLAGS:-} -f /tmp/kt.out"
 $KT env -i HOME=/tmp LD_LIBRARY_PATH=/usr/local/lib:/usr/local/lib/nss:/usr/local/b2g \
-  LD_PRELOAD=/tvabi.so $B2G_ENV /rescue/chroot /tv /usr/local/b2g/b2g $B2G_ARGS > /tmp/b2g.out 2>&1 &
+  LD_PRELOAD=/tvabi.so TVABI_FB=$TVABI_FB $B2G_ENV /rescue/chroot /tv /usr/local/b2g/b2g $B2G_ARGS > /tmp/b2g.out 2>&1 &
 P=$!
 
-# Once Marionette listens, two things are done through a loopback connection:
+# Once Marionette listens (and the browser window exists, so it's retried), two things are done through a loopback connection:
 # - Gecko is switched online. With no network manager it marks itself offline,
 #   and an offline Gecko closes every accepted connection except loopback ones.
 # - The devtools server is started on port 52222, as the TV does when Devtools
@@ -54,7 +64,7 @@ online() {
     sleep 15; } | nc -w 20 127.0.0.1 2828 | grep -q '"value":false' && echo "[gecko online: marionette on port 2828, devtools on port 52222]"
 }
 case "$B2G_ARGS" in *-marionette*)
-  ( j=0; while [ $j -lt 300 ] && ! sockstat -4l | grep -q ':2828 '; do sleep 1; j=$((j+1)); done; sleep 2; online ) & ;;
+  ( j=0; while [ $j -lt 300 ] && ! sockstat -4l | grep -q ':2828 '; do sleep 1; j=$((j+1)); done; for k in 1 2 3 4 5 6; do sleep 5; online && break; done ) & ;;
 esac
 
 i=0; while [ $i -lt $T ] && kill -0 $P 2>/dev/null; do sleep 1; i=$((i+1)); done

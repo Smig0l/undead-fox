@@ -332,11 +332,13 @@ static int fake_ioctl(const char *dev, unsigned long cmd, void *arg, int *ret) {
   return 1;
 }
 
+static void hook_screen(void);
 static int w_open(const char *path, int flags, int mode) {
   REAL(int (*)(const char *, int, int), "__sys_open");
   int i;
   for (i = 0; path && FAKE_PREFIX[i]; i++) {
     if (!starts(path, FAKE_PREFIX[i])) { continue; }
+    hook_screen();
     int fd = shm_open(SHM_ANON, 2 /* O_RDWR */, 0600);
     if (fd < 0 || fd >= MAX_FD) { return real(path, flags, mode); }
     ftruncate(fd, FAKE_SIZE);
@@ -389,6 +391,175 @@ static void *w_mmap(void *addr, size_t len, int prot, int flags, int fd, i64 off
   return p;
 }
 __attribute__((alias("w_mmap"))) __typeof__(w_mmap) mmap;
+
+/* ---------- the QEMU screen: TVABI_FB=<framebuffer>,<registers> ----------
+ * Gecko's software compositor asks the window for something to draw on
+ * (nsIWidget::StartRemoteDrawing) and drops the frame when it gets nothing, which
+ * is what Panasonic's nsWindow returns: on the TV the GPU path is used instead.
+ * Here both calls around a frame are replaced in nsWindow's vtable: the first hands
+ * out a DrawTarget over a buffer, the second copies the rows that changed to QEMU's
+ * bochs-display. Its two memory ranges (physical addresses, hex, from pciconf) are
+ * reached through /dev/mem, so the kernel needs no display driver.
+ * The USB keyboard is read from /dev/input and passed to libxul's own notifyKey and
+ * notifyKeyboard, which the TV's remote goes through too.
+ * The offsets are those of the CX750 firmware 3.252; other builds are left alone.
+ */
+extern void *dlopen(const char *, int);
+extern int memcmp(const void *, const void *, size_t);
+extern void *memcpy(void *, const void *, size_t);
+extern unsigned long strtoul(const char *, char **, int);
+extern int mprotect(void *, size_t, int);
+extern int poll(void *, u32, int);
+extern long __sys_read(int, void *, size_t);
+#define SCR_W 1920
+#define SCR_H 1080
+#define SCR_SIZE (SCR_W * SCR_H * 4)
+#define XUL_VTABLE 0x23bdee0u      /* _ZTV8nsWindow */
+#define XUL_START_STUB 0xfd3f88u   /* what StartRemoteDrawing points to: "return null" */
+#define XUL_DT_FOR_DATA 0x811c50u  /* gfx::Factory::CreateDrawTargetForData */
+#define SLOT_START (8 + 0x110)
+#define SLOT_END (8 + 0x114)
+
+static int real_open(const char *path, int flags) {
+  REAL(int (*)(const char *, int, int), "__sys_open");
+  return real(path, flags, 0);
+}
+static void *real_mmap(size_t len, int flags, int fd, i64 off) {
+  REAL(void *(*)(void *, size_t, int, int, int, i64), "mmap");
+  return real(NULL, len, 3 /* RW */, flags, fd, off);
+}
+
+static u32 xul;                       /* libxul's load address */
+static void *xul_handle;
+static char *scr_buf, *scr_last;      /* what Gecko draws on; what the screen shows */
+static char *scr_fb;
+
+static void (*notify_key)(int code, int down, int repeat, int flag);
+static void (*notify_keyboard)(int mods, int sym, int unused, int down, int keysym, int repeat);
+
+struct input_event_k { i64 s; i32 us, pad; u16 type, code; i32 value; };
+struct pollfd_ { int fd; short events, revents; };
+
+/* Keys of the TV's remote: evdev code, code in the TV's keysym_table (libtvsh). */
+static const u16 REMOTE[][2] = {
+  { 1, 0x2e }, { 14, 0x2e },                          /* Esc, Backspace: RETURN (Back) */
+  { 28, 0x0d }, { 96, 0x0d }, { 103, 0x26 }, { 108, 0x28 }, { 105, 0x25 }, { 106, 0x27 },
+  { 102, 0x24 },                                      /* Home: HOME */
+  { 59, 0x24c }, { 60, 0x24d }, { 61, 0x24e }, { 62, 0x24f },   /* F1-F4: red green yellow blue */
+  { 63, 0x2ca }, { 64, 0x26c }, { 65, 0x26f }, { 66, 0x267 },   /* F5-F8: APPS MENU OPTION INFO */
+  { 67, 0xfa }, { 68, 0x13 }, { 87, 0x258 },                    /* F9-F11: PLAY PAUSE STOP */
+  { 104, 0x204 }, { 109, 0x205 },                     /* Page Up/Down: CH_UP CH_DOWN */
+  { 0, 0 }
+};
+static const char PLAIN[] = "\0\0" "1234567890-=\0\0" "qwertyuiop[]\0\0" "asdfghjkl;'`\0\\" "zxcvbnm,./\0\0\0 ";
+static const char SHIFT[] = "\0\0" "!@#$%^&*()_+\0\0" "QWERTYUIOP{}\0\0" "ASDFGHJKL:\"~\0|" "ZXCVBNM<>?\0\0\0 ";
+typedef char check4[sizeof(PLAIN) == 59 && sizeof(SHIFT) == 59 ? 1 : -1];
+
+static void key_event(int code, int value) {
+  static int shift; int i;
+  if (code == 42 || code == 54) { shift = value != 0; return; }
+  for (i = 0; REMOTE[i][0]; i++) {
+    if (REMOTE[i][0] == code) { notify_key(REMOTE[i][1], value != 0, value == 2, 0); return; }
+  }
+  int c = code < 58 ? (shift ? SHIFT : PLAIN)[code] : 0;
+  c |= 0x1000000;     /* a Unicode keysym: libxul ignores plain Latin ones */
+  if (c & 0xff) { notify_keyboard(0, c, 0, value != 0, c, value == 2); }
+}
+
+static void *input_thread(void *unused) {
+  REAL(int (*)(int, unsigned long, void *), "__sys_ioctl");
+  struct pollfd_ pf[8]; int n = 0, i;
+  (void)unused;
+  for (i = 0; i < 8; i++) {
+    char path[] = "/dev/input/event0"; path[16] = (char)('0' + i);
+    int fd = real_open(path, 0), one = 1;
+    if (fd < 0) { continue; }
+    real(fd, 0x80044590UL, &one);   /* EVIOCGRAB: keep keys away from FreeBSD's console */
+    pf[n].fd = fd; pf[n].events = 1; n++;
+  }
+  if (!n) { say("tvabi: no /dev/input devices: no keyboard\n"); return NULL; }
+  while (poll(pf, n, -1) >= 0 || *__error() == 4) {
+    for (i = 0; i < n; i++) {
+      struct input_event_k ev[32]; long got, k;
+      if (!(pf[i].revents & 1)) { continue; }
+      got = __sys_read(pf[i].fd, ev, sizeof(ev)) / (long)sizeof(ev[0]);
+      for (k = 0; k < got; k++) {
+        if (ev[k].type == 1 && ev[k].code < 0x100) { key_event(ev[k].code, ev[k].value); }
+      }
+    }
+  }
+  return NULL;
+}
+
+static int screen_init(void) {
+  char *e = getenv("TVABI_FB"), *end;
+  int fd = real_open("/dev/mem", 2);
+  if (fd < 0) { say("tvabi: can't open /dev/mem\n"); return 0; }
+  u32 fb = strtoul(e, &end, 16), regs = *end == ',' ? strtoul(end + 1, NULL, 16) : 0;
+  char *r = real_mmap(4096, 1, fd, regs);
+  scr_fb = real_mmap(SCR_SIZE, 1, fd, fb);
+  scr_buf = real_mmap(SCR_SIZE, 0x1002 /* ANON|PRIVATE */, -1, 0);
+  scr_last = real_mmap(SCR_SIZE, 0x1002, -1, 0);
+  if (!fb || !regs || r == (char *)-1 || scr_fb == (char *)-1 || scr_buf == (char *)-1 || scr_last == (char *)-1) {
+    say("tvabi: can't map the screen\n"); scr_fb = NULL; return 0;
+  }
+  volatile u16 *d = (volatile u16 *)(r + 0x500);   /* Bochs VBE registers */
+  d[4] = 0; d[1] = SCR_W; d[2] = SCR_H; d[3] = 32; d[6] = SCR_W; d[8] = 0; d[9] = 0; d[4] = 0x41;
+  memcpy(scr_fb, scr_last, SCR_SIZE);
+  say("tvabi: drawing on the QEMU screen\n");
+
+  int (*create)(void *, const void *, void *(*)(void *), void *) =
+    (__typeof__(create))dlsym(xul_handle, "pthread_create");
+  void *t;
+  notify_key = (__typeof__(notify_key))dlsym(xul_handle, "notifyKey");
+  notify_keyboard = (__typeof__(notify_keyboard))dlsym(xul_handle, "notifyKeyboard");
+  if (create && notify_key && notify_keyboard) { create(&t, NULL, input_thread, NULL); }
+  return 1;
+}
+
+/* Returns a TemporaryRef<DrawTarget>: the pointer goes where the first argument points. */
+static void *start_remote_drawing(void **ret, void *widget) {
+  static int state;
+  static const int size[2] = { SCR_W, SCR_H };
+  (void)widget;
+  if (!state) { state = screen_init() ? 1 : -1; }
+  *ret = NULL;
+  if (state > 0) {
+    ((void (*)(void **, signed char, void *, const int *, int, signed char))(xul + XUL_DT_FOR_DATA))
+      (ret, 4 /* cairo */, scr_buf, size, SCR_W * 4, 0 /* B8G8R8A8 */);
+  }
+  return ret;
+}
+
+static void end_remote_drawing(void *widget) {
+  int y; (void)widget;
+  for (y = 0; y < SCR_H; y++) {
+    size_t o = (size_t)y * SCR_W * 4;
+    if (memcmp(scr_buf + o, scr_last + o, SCR_W * 4)) {
+      memcpy(scr_last + o, scr_buf + o, SCR_W * 4);
+      memcpy(scr_fb + o, scr_last + o, SCR_W * 4);
+    }
+  }
+}
+
+/* Called when a TV device is opened: libxul does that, so it's loaded by then. */
+static void hook_screen(void) {
+  static int done; char *e;
+  if (done) { return; }
+  done = 1;
+  if (!(e = getenv("TVABI_FB")) || !*e) { return; }
+  xul_handle = dlopen("/usr/local/b2g/libxul.so", 0x2001 /* RTLD_NOLOAD | RTLD_LAZY */);
+  char *vt = xul_handle ? dlsym(xul_handle, "_ZTV8nsWindow") : NULL;
+  if (!vt) { done = 0; return; }
+  xul = (u32)vt - XUL_VTABLE;
+  if ((xul & 0xfff) || *(u32 *)(vt + SLOT_START) != xul + XUL_START_STUB
+      || *(u32 *)(xul + XUL_DT_FOR_DATA) != 0xe92d4ff0) {
+    say("tvabi: not the libxul this was made for, no screen\n"); return;
+  }
+  if (mprotect((void *)((u32)vt & ~0xfffu), 0x2000, 3)) { say("tvabi: mprotect failed, no screen\n"); return; }
+  *(void **)(vt + SLOT_START) = (void *)start_remote_drawing;
+  *(void **)(vt + SLOT_END) = (void *)end_remote_drawing;
+}
 
 /* ---------- debugging: TVABI_NO_CRASH_HANDLER=1 ----------
  * Gecko installs its own SIGSEGV/SIGBUS handlers, which re-raise the signal

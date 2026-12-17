@@ -23,6 +23,8 @@ It is preloaded in front of the TV's libc. Each system call that passes a struct
 
 The TV's `libxul.so` opens Panasonic's graphics drivers directly. tvabi fakes `/dev/recs*` (blitter and DMA heap), `/dev/genfb*` (framebuffer surfaces) and `/dev/cnode_*` (the display tree). Each `open` gets anonymous shared memory, so `mmap` works. Every `ioctl` succeeds with zeroed output and is logged; set `TVABI_QUIET=1` to silence it. `TVABI_NO_CRASH_HANDLER=1` keeps Gecko's SIGSEGV/SIGBUS handlers out, so core dumps show the real fault.
 
+With `TVABI_FB` set, it also shows `b2g`'s screen on QEMU's display and passes the keyboard on as the TV's remote ([how](../docs/b2g-qemu.md#the-screen-and-the-remote)).
+
 ## What works
 
 | Program | Without | With tvabi |
@@ -38,7 +40,8 @@ Running the TV's `b2g`, what it needs, the fake devices' ioctls and how to debug
 | File | What it is |
 |---|---|
 | `tvabi.c`, `build.sh` | The library |
+| `start.sh`, `vm.sh` | Start everything, or just the VM ([how](../docs/b2g-qemu.md#running-b2g)) |
 | `run-b2g.sh` | Runs `b2g` inside the VM ([how](../docs/b2g-qemu.md#running-b2g)) |
 | `msetest/` | A test app that reproduces the MediaSource crash ([why](../docs/b2g-qemu.md#yt-tv-and-the-mse-crash)); run `make-video.sh` before installing it |
 | `setup-fonts.sh` | Stand-in fonts for the chroot ([why](../docs/b2g-qemu.md#fonts)) |
-| `tools/` | Scripts for reading the TV's stripped `libxul.so` ([how](../docs/b2g-qemu.md#debugging-a-crash)), and `marionette.py` for scripts and screenshots ([how](../docs/b2g-qemu.md#marionette-screenshots-and-apps)) |
+| `tools/` | Scripts for reading the TV's stripped `libxul.so` ([how](../docs/b2g-qemu.md#debugging-a-crash)), `console.py` for commands on the VM's serial console, and `marionette.py` for scripts and screenshots ([how](../docs/b2g-qemu.md#marionette-screenshots-and-apps)) |

@@ -2,7 +2,7 @@
 
 This is how to run the Gecko from the TV's own firmware (`/usr/local/b2g/b2g`, Gecko 34 with Panasonic's changes) in an emulated ARM machine, and how far it gets. The Gecko in Mozilla's simulators is close; this one is the actual binary from the CX750 firmware, with Panasonic's widget layer, prefs and JS modules.
 
-**Status (December 2026):** `b2g` boots the TV's Gaia: the B2G shell, Panasonic's system app (`smart-system`) and its core apps, with apps in their own processes. Sideloaded apps install and start through the same devtools port as on the TV, so [tv-deploy](../tv-deploy/) and [tvtools](../tvtools/) work against the emulator, and Marionette gives scripted access, clicks and screenshots. With network access, [yt-tv](../apps/yt-tv/) loads YouTube's TV site through its proxy and opens a video. It renders with Gecko's software compositor, not the TV's GPU, and **it can't play video**: the first H.264 data appended to a MediaSource crashes the app's process, in the same place every time. That crash and what it says about yt-tv's ad crash are in [yt-tv and the MSE crash](#yt-tv-and-the-mse-crash). It isn't a replacement for testing on the TV.
+**Status (December 2026):** `b2g` boots the TV's Gaia: the B2G shell, Panasonic's system app (`smart-system`) and its core apps, with apps in their own processes. Sideloaded apps install and start through the same devtools port as on the TV, so [tv-deploy](../tv-deploy/) and [tvtools](../tvtools/) work against the emulator, and Marionette gives scripted access, clicks and screenshots. The whole screen shows in QEMU's window, and the keyboard works as the remote ([The screen and the remote](#the-screen-and-the-remote)). With network access, [yt-tv](../apps/yt-tv/) loads YouTube's TV site through its proxy and opens a video. It renders with Gecko's software compositor, not the TV's GPU, and **it can't play video**: the first H.264 data appended to a MediaSource crashes the app's process, in the same place every time. That crash and what it says about yt-tv's ad crash are in [yt-tv and the MSE crash](#yt-tv-and-the-mse-crash). It isn't a replacement for testing on the TV.
 
 ![tv-inspector running in the emulated TV](images/b2g-qemu-tv-inspector.png)
 
@@ -14,6 +14,7 @@ This is how to run the Gecko from the TV's own firmware (`/usr/local/b2g/b2g`, G
 - [Why FreeBSD 14 and not 9.3](#why-freebsd-14-and-not-93)
 - [Setup](#setup)
 - [Running b2g](#running-b2g)
+- [The screen and the remote](#the-screen-and-the-remote)
 - [What it needed, step by step](#what-it-needed-step-by-step)
 - [Marionette, screenshots and apps](#marionette-screenshots-and-apps)
 - [The fake devices](#the-fake-devices)
@@ -44,38 +45,42 @@ Four pieces make it work:
 The TV runs FreeBSD 9.3, but a stock 9.3 would not be any closer:
 
 - **The ABI difference is Panasonic's, not 9.3's.** Upstream FreeBSD has used a 64-bit `time_t` on ARM in every release, 9.3 included. A stock 9.3 kernel would need the same conversion.
-- **9.3 has no kernel for QEMU's generic ARM board.** It supported a handful of specific boards. The one QEMU emulates that 9.3 can boot, `versatilepb`, has an ARMv5 CPU (ARM926), and the TV's binaries need ARMv7 with VFP and NEON.
+- **Stock 9.3 can't run ARMv7 programs.** The TV's binaries need ARMv7 with VFP and NEON. In the `releng/9.3` source, `sys/arm` stops at ARMv5-era CPUs (ARM9, XScale and similar): no Cortex or ARMv7 code, no VFP, and no config for QEMU's `virt` board. There was no 9.3 release for ARM either. The ARMv7 support in the TV's kernel isn't in stock 9.3, and that kernel only fits the TV's MediaTek board.
 - **There is no FreeBSD user-mode emulator on Linux.** QEMU's `bsd-user` only runs on BSD hosts.
 
 The kernel only shows through system calls, and tvabi converts those, so a recent kernel is fine.
 
 ## Setup
 
-You need a Linux machine with `qemu-system-arm`, U-Boot for QEMU, clang and lld, about 15 GB of disk, and the TV's rootfs. To get the rootfs, follow [firmware.md](firmware.md#unpacking-it); you need `out/PEAKS/root.tgz` and the extracted `rootfs/` folder. No KVM is needed; the VM is fully emulated and slow (a boot takes a few minutes).
+You need a Linux machine with `qemu-system-arm`, U-Boot for QEMU, clang and lld, about 4 GB of disk, and the TV's rootfs. To get the rootfs, follow [firmware.md](firmware.md#unpacking-it); you need `out/PEAKS/root.tgz` and the extracted `rootfs/` folder. No KVM is needed; the VM is fully emulated and slow (a boot takes a few minutes).
 
 On Ubuntu 24.04:
 
 ```sh
-sudo apt-get install qemu-system-arm u-boot-qemu clang lld
+sudo apt-get install qemu-system-arm qemu-system-gui qemu-utils u-boot-qemu clang lld \
+  fonts-liberation fonts-dejavu-core fonts-freefont-ttf fonts-wqy-zenhei
 ```
+
+Debian 13 has the same packages. The scripts expect the working files in `emu/` (ignored by git): the FreeBSD image in `emu/vm`, and the files for the VM in `emu/www`.
 
 ### 1. The VM
 
 ```sh
+mkdir -p emu/vm emu/www && cd emu/vm
 curl -LO https://download.freebsd.org/releases/arm/armv7/ISO-IMAGES/14.4/FreeBSD-14.4-RELEASE-arm-armv7-GENERICSD.img.xz
 xz -dk FreeBSD-14.4-RELEASE-arm-armv7-GENERICSD.img.xz
-qemu-img resize -f raw FreeBSD-14.4-RELEASE-arm-armv7-GENERICSD.img 12G   # grown on first boot
-
-qemu-system-arm -M virt,highmem=off -cpu cortex-a15 -smp 4 -m 3072 \
-  -bios /usr/lib/u-boot/qemu_arm/u-boot.bin \
-  -drive if=none,file=FreeBSD-14.4-RELEASE-arm-armv7-GENERICSD.img,format=raw,id=hd0 \
-  -device virtio-blk-device,drive=hd0 \
-  -netdev user,id=n0,hostfwd=tcp:127.0.0.1:2828-:2828,hostfwd=tcp:127.0.0.1:52222-:52222 \
-  -device virtio-net-device,netdev=n0 \
-  -display none -serial tcp:127.0.0.1:4444,server,nowait -monitor none
+qemu-img resize -f raw FreeBSD-14.4-RELEASE-arm-armv7-GENERICSD.img 8G   # grown on first boot; sparse, about 2 GB used
+cd ../..
 ```
 
-Connect to the console on `127.0.0.1:4444` (for example `nc 127.0.0.1 4444`) and log in as `root` / `root`. If you connect while U-Boot counts down, a keypress stops it at its `=>` prompt; type `boot`.
+The first boot needs one change made without the graphics card: with a card present, FreeBSD moves its console to it, has no driver to draw there, and the serial port goes silent. Start [`vm.sh`](../tvabi/vm.sh) once with its `bochs-display` and `qemu-xhci` lines taken out, log in on the serial console (`nc 127.0.0.1 4444`, `root` / `root`), and run:
+
+```sh
+echo 'boot_serial="YES"' >> /boot/loader.conf          # keep the console on the serial port
+echo 'hw.usb.usbhid.enable=1' >> /boot/loader.conf     # the USB driver used for the keyboard here
+```
+
+If you connect while U-Boot counts down, a keypress stops it at its `=>` prompt; type `boot`. [`console.py`](../tvabi/tools/console.py) runs single commands on this console, logging in if needed: `python3 tvabi/tools/console.py 'uname -a'`.
 
 The two forwarded ports reach Gecko from the host: 2828 is Marionette, 52222 the devtools server that tvtools and tv-deploy use on the TV.
 
@@ -84,14 +89,14 @@ The two forwarded ports reach Gecko from the host: 2828 is Marionette, 52222 the
 QEMU's user network reaches the host as `10.0.2.2`. Serve a folder with `root.tgz`, `tvabi.so`, `fonts.tgz` and `run-b2g.sh` in it:
 
 ```sh
-python3 -m http.server 8000 --bind 127.0.0.1
+python3 -m http.server 8000 --bind 127.0.0.1 -d emu/www
 ```
 
 Build the two generated files on the host first:
 
 ```sh
 tvabi/build.sh path/to/rootfs                     # tvabi/tvabi.so
-tvabi/setup-fonts.sh path/to/rootfs fonts.tgz     # stand-in fonts, see below
+tvabi/setup-fonts.sh path/to/rootfs emu/www/fonts.tgz     # stand-in fonts, see below
 ```
 
 ### 3. The rootfs in the VM
@@ -101,7 +106,7 @@ mkdir -p /tv && cd /tv
 fetch -qo - http://10.0.2.2:8000/root.tgz | tar xzf -
 fetch -qo - http://10.0.2.2:8000/fonts.tgz | tar xzf -
 rm -rf /tv/tmp/fontconfig
-mount -t devfs devfs /tv/dev                      # again after each reboot
+echo 'devfs /tv/dev devfs rw,late 0 0' >> /etc/fstab && mount /tv/dev
 fetch -qo /root/run-b2g.sh http://10.0.2.2:8000/run-b2g.sh
 ```
 
@@ -114,6 +119,17 @@ env -i LD_PRELOAD=/tvabi.so /rescue/chroot /tv /usr/bin/csh
 Use `/rescue/chroot`, which is statically linked. The normal `chroot` is dynamic, so the VM's own loader would try to preload `/tvabi.so` into it, and the file only exists inside `/tv`.
 
 ## Running b2g
+
+Once set up, one command starts the file server, the VM and `b2g` (about 3 minutes), and sets the VM's clock:
+
+```sh
+tvabi/start.sh          # again while the VM is up: restart only b2g, with the latest tvabi.so
+tvabi/start.sh stop     # shut the VM down
+```
+
+The screen is black until an app opens: the system app is transparent, because on the TV it sits over the TV picture. `node tv-deploy/deploy.js 127.0.0.1 apps/tv-inspector` gives something to look at.
+
+By hand, inside the VM:
 
 ```sh
 B2G_ENV=TVABI_QUIET=1 sh /root/run-b2g.sh 3600
@@ -160,6 +176,29 @@ JavaScript error: app://smart-system.gaiamobile.org/gaia_build_defer_index.js, l
 The two errors come from the system app asking for Panasonic services that aren't there, and don't stop it.
 
 **Set the clock.** The `virt` machine has no clock FreeBSD can read, so the VM starts in the past (the firmware's build date, or 1970), and Gecko rejects every HTTPS certificate as not yet valid, or as issued by an expired CA. Set the date before starting `b2g`, from the host's `date -u +%Y%m%d%H%M.%S`: `date -u 202612162315.27`.
+
+## The screen and the remote
+
+**The screen.** Gecko's software compositor asks the window for something to draw each frame on (`nsIWidget::StartRemoteDrawing`). Panasonic's `nsWindow` doesn't implement it, so it returns null and `BasicCompositor::BeginFrame` (libxul `0x871ff8`) drops the frame. tvabi replaces that method and `EndRemoteDrawing` in `nsWindow`'s vtable (`_ZTV8nsWindow`, entries `+0x110` and `+0x114`). The first hands out a DrawTarget over a 1920×1080 buffer, made with Gecko's own `CreateDrawTargetForData` (`0x811c50`). The second copies the changed rows to QEMU's `bochs-display`. This is the finished frame, with apps in their own processes included.
+
+FreeBSD's armv7 kernel has no driver for that card, and doesn't need one: tvabi maps its memory and registers through `/dev/mem`. `run-b2g.sh` finds the two addresses with `pciconf` and passes them as `TVABI_FB`. Without the card, `b2g` runs as before, with nothing shown. The offsets are for firmware 3.252; tvabi checks them and leaves other builds alone.
+
+**The remote.** tvabi reads the USB keyboard from `/dev/input` and calls `notifyKey` and `notifyKeyboard`, which `libxul` exports and the TV's own remote code calls too.
+
+| Key | Remote |
+|---|---|
+| Arrows, Enter | Arrows, OK |
+| Esc, Backspace | BACK/RETURN |
+| Home | HOME |
+| F1–F4 | Red, green, yellow, blue |
+| F5, F6, F7, F8 | APPS, MENU, OPTION, INFO |
+| F9, F10, F11 | Play, pause, stop |
+| Page Up, Page Down | Channel up, down |
+| Letters, digits, symbols | Typed as text, US layout |
+
+There is no mouse.
+
+**On WSL**, the window goes through Windows' WSLg. If no Linux window appears any more, QEMU's included, and QEMU hangs before opening its ports, WSLg is stuck: `wsl --shutdown` in Windows restarts it (and everything else in WSL).
 
 ## What it needed, step by step
 
@@ -242,7 +281,7 @@ Two things stood in the way:
 node tv-deploy/deploy.js 127.0.0.1 apps/tv-inspector
 ```
 
-**Remote keys.** On the TV, a thread in `libxul` connects to `/tmp/gwin`, Panasonic's window server, a Lisp interpreter (`libgwin`). It sends `(load "/usr/local/glisp/surfer/b2g_key_delivery.lsp")` framed as `{u32 0, u32 length, text}`, and reads binary events back: `{u32 type, u32 length}` and a body. Type 2 is key press, 3 key release, 28 repeat, with the body `{u32 TV key code, u32 x, u32 y}`; `TVKeycodeToKeysym()` from `libtvsh` maps the code. A fake `/tmp/gwin` that sends these would give the emulator a remote control.
+**Remote keys.** On the TV, a thread in `libxul` connects to `/tmp/gwin`, Panasonic's window server, a Lisp interpreter (`libgwin`). It sends `(load "/usr/local/glisp/surfer/b2g_key_delivery.lsp")` framed as `{u32 0, u32 length, text}`, and reads binary events back: `{u32 type, u32 length}` and a body. Type 2 is key press, 3 key release, 28 repeat, with the body `{u32 TV key code, u32 x, u32 y}`; `TVKeycodeToKeysym()` from `libtvsh` maps the code. The emulator doesn't need it: tvabi calls the same functions directly ([above](#the-screen-and-the-remote)).
 
 ## The fake devices
 
@@ -353,6 +392,4 @@ For checking web apps quickly, Mozilla's desktop Gecko 34 builds remain the prac
 
 ## Next steps
 
-1. **A remote control.** A fake `/tmp/gwin` that answers the `load` and sends key events in the format above.
-2. **The real display path.** With the GPU off, nothing goes through the fake `recs` and `genfb` devices. Capturing frames there would show the whole screen, system app included, as the TV draws it.
-3. **A fake tube.** A `/dev/tube_gen` in tvabi that allows one tube at a time would let the emulator play the ad switch: with `msetest` switching between two MediaSources, it would show whether a second `tube_create` before the first tube is released gives the crash, and test a fix in yt-tv (detach the old MediaSource and wait before attaching the new one).
+1. **A fake tube.** A `/dev/tube_gen` in tvabi that allows one tube at a time would let the emulator play the ad switch: with `msetest` switching between two MediaSources, it would show whether a second `tube_create` before the first tube is released gives the crash, and test a fix in yt-tv (detach the old MediaSource and wait before attaching the new one).
