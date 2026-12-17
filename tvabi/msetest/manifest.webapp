@@ -1,0 +1,7 @@
+{
+  "name": "MSE append test",
+  "description": "Appends an fMP4 to a MediaSource again and again, to reproduce the b2g MSE crash.",
+  "version": "0.1.0",
+  "launch_path": "/index.html",
+  "developer": { "name": "undead-fox" }
+}

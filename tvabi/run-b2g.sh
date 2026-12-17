@@ -22,6 +22,10 @@ user_pref('network.manage-offline-status', false);
 P
 fi
 
+# DNS: the TV's /etc/resolv.conf links to /work/resolv.conf, which its network
+# daemon writes; /work links to /auto/work. 10.0.2.3 is QEMU's resolver.
+[ -s /tv/auto/work/resolv.conf ] || { mkdir -p /tv/auto/work && echo 'nameserver 10.0.2.3' > /tv/auto/work/resolv.conf; }
+
 # The TV's own arguments (from tvsh), plus Marionette on port 2828.
 : ${B2G_ARGS:=-profile /usr/local/b2g/profile -cnode 1 -cnode-mouse 2 -marionette}
 rm -f /tmp/kt.out /tmp/b2g.out /tv/b2g.core
@@ -37,12 +41,16 @@ P=$!
 # - The devtools server is started on port 52222, as the TV does when Devtools
 #   is switched on in its menu, with the connection prompt answered yes. tvtools
 #   and tv-deploy connect to it as to the TV.
+# - If CA_B64 names a file holding a base64 (DER) certificate, it is trusted
+#   for HTTPS: for networks whose proxy re-signs TLS. Not saved in the profile.
 online() {
+  ADD_CA=
+  [ -n "$CA_B64" ] && ADD_CA='Components.classes[\"@mozilla.org/security/x509certdb;1\"].getService(Components.interfaces.nsIX509CertDB).addCertFromBase64(\"'$(tr -d ' \n' < "$CA_B64")'\",\"C,C,C\",\"\");'
   send() { printf '%d:%s' ${#1} "$1"; }
   { send '{"to":"root","name":"getMarionetteID"}'
     send '{"to":"0","name":"newSession"}'
     send '{"to":"0","name":"setContext","parameters":{"value":"chrome"}}'
-    send '{"to":"0","name":"executeScript","parameters":{"script":"Services.io.manageOfflineStatus=false;Services.io.offline=false;RemoteDebugger.prompt=function(){return true};Services.prefs.setBoolPref(\"devtools.debugger.remote-enabled\",true);USBRemoteDebugger.start();return Services.io.offline","args":[],"newSandbox":true}}'
+    send '{"to":"0","name":"executeScript","parameters":{"script":"'"$ADD_CA"'Services.io.manageOfflineStatus=false;Services.io.offline=false;RemoteDebugger.prompt=function(){return true};Services.prefs.setBoolPref(\"devtools.debugger.remote-enabled\",true);USBRemoteDebugger.start();return Services.io.offline","args":[],"newSandbox":true}}'
     sleep 15; } | nc -w 20 127.0.0.1 2828 | grep -q '"value":false' && echo "[gecko online: marionette on port 2828, devtools on port 52222]"
 }
 case "$B2G_ARGS" in *-marionette*)

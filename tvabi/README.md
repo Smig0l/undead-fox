@@ -39,5 +39,6 @@ Running the TV's `b2g`, what it needs, the fake devices' ioctls and how to debug
 |---|---|
 | `tvabi.c`, `build.sh` | The library |
 | `run-b2g.sh` | Runs `b2g` inside the VM ([how](../docs/b2g-qemu.md#running-b2g)) |
+| `msetest/` | A test app that reproduces the MediaSource crash ([why](../docs/b2g-qemu.md#yt-tv-and-the-mse-crash)); run `make-video.sh` before installing it |
 | `setup-fonts.sh` | Stand-in fonts for the chroot ([why](../docs/b2g-qemu.md#fonts)) |
 | `tools/` | Scripts for reading the TV's stripped `libxul.so` ([how](../docs/b2g-qemu.md#debugging-a-crash)), and `marionette.py` for scripts and screenshots ([how](../docs/b2g-qemu.md#marionette-screenshots-and-apps)) |

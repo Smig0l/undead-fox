@@ -2,7 +2,7 @@
 
 This is how to run the Gecko from the TV's own firmware (`/usr/local/b2g/b2g`, Gecko 34 with Panasonic's changes) in an emulated ARM machine, and how far it gets. The Gecko in Mozilla's simulators is close; this one is the actual binary from the CX750 firmware, with Panasonic's widget layer, prefs and JS modules.
 
-**Status (December 2026):** `b2g` boots the TV's Gaia: the B2G shell, Panasonic's system app (`smart-system`) and its core apps, with apps in their own processes. Sideloaded apps install and start through the same devtools port as on the TV, so [tv-deploy](../tv-deploy/) and [tvtools](../tvtools/) work against the emulator, and Marionette gives scripted access and screenshots. It renders with Gecko's software compositor, not the TV's GPU, and **it can't play video** (see [Limits](#limits)). It isn't a replacement for testing on the TV.
+**Status (December 2026):** `b2g` boots the TV's Gaia: the B2G shell, Panasonic's system app (`smart-system`) and its core apps, with apps in their own processes. Sideloaded apps install and start through the same devtools port as on the TV, so [tv-deploy](../tv-deploy/) and [tvtools](../tvtools/) work against the emulator, and Marionette gives scripted access, clicks and screenshots. With network access, [yt-tv](../apps/yt-tv/) loads YouTube's TV site through its proxy and opens a video. It renders with Gecko's software compositor, not the TV's GPU, and **it can't play video**: the first H.264 data appended to a MediaSource crashes the app's process, in the same place every time. That crash and what it says about yt-tv's ad crash are in [yt-tv and the MSE crash](#yt-tv-and-the-mse-crash). It isn't a replacement for testing on the TV.
 
 ![tv-inspector running in the emulated TV](images/b2g-qemu-tv-inspector.png)
 
@@ -18,6 +18,7 @@ This is how to run the Gecko from the TV's own firmware (`/usr/local/b2g/b2g`, G
 - [Marionette, screenshots and apps](#marionette-screenshots-and-apps)
 - [The fake devices](#the-fake-devices)
 - [Debugging a crash](#debugging-a-crash)
+- [yt-tv and the MSE crash](#yt-tv-and-the-mse-crash)
 - [Limits](#limits)
 - [Next steps](#next-steps)
 
@@ -120,10 +121,10 @@ B2G_ENV=TVABI_QUIET=1 sh /root/run-b2g.sh 3600
 
 [`run-b2g.sh`](../tvabi/run-b2g.sh):
 
-1. fetches the latest `tvabi.so` and creates `/tmp/MODEL_CONFIG` if needed;
+1. fetches the latest `tvabi.so`, creates `/tmp/MODEL_CONFIG` if needed, and points DNS at QEMU's resolver (`/tv/auto/work/resolv.conf`, which the TV's `/etc/resolv.conf` links to);
 2. on the first run, creates the profile as the TV does and adds the emulator's prefs (see [Profile and prefs](#profile-and-prefs));
 3. starts `b2g` with the TV's arguments plus `-marionette`;
-4. once Marionette listens, switches Gecko online and starts the devtools server on port 52222, through a loopback connection;
+4. once Marionette listens, switches Gecko online and starts the devtools server on port 52222, through a loopback connection (and, with `CA_B64`, adds a CA certificate);
 5. after the given number of seconds, kills `b2g` and prints the end of its output (without the ioctl lines).
 
 It prints `[gecko online: marionette on port 2828, devtools on port 52222]` about a minute after the start. By hand, the command is:
@@ -139,6 +140,7 @@ env -i HOME=/tmp \
 |---|---|
 | `B2G_ARGS` | Arguments for `b2g` (the script). Without `-marionette`, the script doesn't do step 4. |
 | `B2G_ENV` | Extra variables, e.g. `TVABI_NO_CRASH_HANDLER=1` (the script) |
+| `CA_B64` | A file with a base64 DER certificate that Gecko then trusts for HTTPS, for networks whose proxy re-signs TLS (the script). It's added for the session only, not saved in the profile. |
 | `TRACE=1` | Run under `ktrace` (the script). Keep the run short: see [the warning](#debugging-a-crash). |
 | `TVABI_QUIET=1` | No `tvabi:` lines |
 | `TVABI_NO_CRASH_HANDLER=1` | Gecko's SIGSEGV/SIGBUS handlers aren't installed, so core dumps show the real fault |
@@ -156,6 +158,8 @@ JavaScript error: app://smart-system.gaiamobile.org/gaia_build_defer_index.js, l
 ```
 
 The two errors come from the system app asking for Panasonic services that aren't there, and don't stop it.
+
+**Set the clock.** The `virt` machine has no clock FreeBSD can read, so the VM starts in the past (the firmware's build date, or 1970), and Gecko rejects every HTTPS certificate as not yet valid, or as issued by an expired CA. Set the date before starting `b2g`, from the host's `date -u +%Y%m%d%H%M.%S`: `date -u 202612162315.27`.
 
 ## What it needed, step by step
 
@@ -221,6 +225,8 @@ The build includes Marionette, Mozilla's test-automation server; `-marionette` t
 python3 tvabi/tools/marionette.py js 'return document.getElementById("systemapp").src'
 python3 tvabi/tools/marionette.py shot-app app.png --frame 0     # the first app frame
 python3 tvabi/tools/marionette.py shot chrome.png               # the chrome window
+python3 tvabi/tools/marionette.py apps                          # open app frames, in --frame order
+python3 tvabi/tools/marionette.py click 960,947 --frame 0       # a mouse click in an app
 ```
 
 Scripts run in the chrome window (`shell.html`) with chrome privileges; reach the system app through `document.getElementById("systemapp").contentWindow`. `shot-app` uses the mozbrowser `getScreenshot()` of an app's frame, which works for apps in their own process. `shot` uses `drawWindow` on the chrome window, which can't see those, and with no app open it's all magenta: the system app is transparent, because on the TV it sits over the TV picture.
@@ -270,13 +276,20 @@ The main process only allocates the 64×64 mouse pointer buffer. With the softwa
 
 ## Debugging a crash
 
-**Core dumps.** Set `TVABI_NO_CRASH_HANDLER=1`, or the core shows Gecko's handler re-raising the signal. The core lands in `/tv/b2g.core`. Without a debugger:
+**Core dumps.** Set `TVABI_NO_CRASH_HANDLER=1`, or the core shows Gecko's handler re-raising the signal. The core lands in `/tv/b2g.core`; an app's process leaves `/tv/plugin-container.core` (its `libxul` is at `0x20074000`), and `dmesg` says which signal ended it. Without a debugger:
 
 - `procstat -v /tv/b2g.core` gives the load addresses. `libxul.so` loads at `0x2030c000` in every run.
 - The faulting thread's registers are in the first `NT_PRSTATUS` note. Find the note segment with `readelf -l`, dump it with `od -A n -t x4`, and look for the `FreeBSD\0` note with version 1 and sizes 96, 68, 264. `pc` is the 16th register word.
 - For a rough backtrace, dump the stack from the `LOAD` segment that holds `sp`, and keep the words that fall inside libxul's `.text`.
 
-**gdb.** FreeBSD's base system on armv7 has no debugger, but the `gdb` package works. With no network for `pkg` in the VM, download the package and its dependencies on the host from `https://pkg.freebsd.org/FreeBSD:14:armv7/quarterly/All/` (the list is in `packagesite.pkg`), serve them, and unpack each in the VM with `tar -xf <file>.pkg -C / --exclude '+*'`, then `ldconfig -m /usr/local/lib`. gdb doesn't find the shared libraries in the chroot, so use absolute addresses (`libxul` base + offset). Attach as soon as `libxul` is mapped:
+**gdb.** FreeBSD's base system on armv7 has no debugger, but the `gdb` package works. With no network for `pkg` in the VM, download the package and its dependencies on the host from `https://pkg.freebsd.org/FreeBSD:14:armv7/quarterly/All/` (the list is in `packagesite.pkg`), serve them, and unpack each in the VM with `tar -xf <file>.pkg -C / --exclude '+*'`, then `ldconfig -m /usr/local/lib`. On a core, `set sysroot /tv` lets gdb load the chroot's libraries, which gives a backtrace by library and the exported names:
+
+```sh
+cd /tv && gdb -batch -ex 'set sysroot /tv' -ex bt -ex 'info registers' \
+  /tv/usr/local/b2g/plugin-container /tv/plugin-container.core
+```
+
+On a live process gdb didn't find them, so use absolute addresses (`libxul` base + offset). Attach as soon as `libxul` is mapped:
 
 ```sh
 env -i … /rescue/chroot /tv /usr/local/b2g/b2g … &
@@ -296,9 +309,35 @@ Get string addresses with `strings -t x`. `32a9c0` and `1b129f0` are libxul's `.
 
 **System calls.** `ktrace -i -f /tmp/kt.out env … /rescue/chroot …` and then `kdump -f /tmp/kt.out`, or `TRACE=1` in the script. ktrace goes in front of `env`, because ktrace itself is dynamic. **Warning:** traces of `b2g` grow large fast, and decoding a long one stalled the emulated VM until it was restarted. Trace runs of a minute or two, and filter with `grep`.
 
+## yt-tv and the MSE crash
+
+yt-tv crashes on the TV when an ad starts. In the emulator, yt-tv gets as far as the watch page: it loads YouTube's TV site through its proxy, filters the ads out of the player response (`removed ad: adPlacements`), and the player creates its MediaSource and adds an `avc1` and an `mp4a` source buffer. Then the app's process dies with SIGSEGV. [`tvabi/msetest`](../tvabi/msetest/) reproduces it without YouTube: it appends an fMP4 init segment, then fragments. It crashes on the first fragment every time.
+
+**What happens.** The first append, the init segment, creates the media decoder. Its initialization asks Panasonic's video path for a hardware "tube" (`/dev/tube_gen`, through helpers built into `libxul`). The emulator doesn't have one:
+
+```
+tube_create: No such file or directory
+tube_get_id: Bad file descriptor
+tube_set_genid_prio: Bad file descriptor
+```
+
+Gecko then shuts the MediaSource's track buffer down without saying so to the page. `loadedmetadata` still fires, and before the next append, JS sees nothing wrong: the MediaSource is `open`, `video.error` is null, `readyState` is 3. The next `appendBuffer` crashes on the main thread in `TrackBuffer::AppendDataToCurrentResource` (libxul `0x116bd0c`): it calls `mParentDecoder->NotifyBytesDownloaded()`, and `mParentDecoder` is null. The core shows the track buffer as `TrackBuffer::Shutdown()` leaves it: no task queue, no decoders, no parent decoder, but `mCurrentDecoder` still set. Appends run from a runnable (`appendBuffer` is asynchronous, as in Gecko 35), with the data copied, so the page can't catch the crash with try/catch.
+
+| libxul offset | Function (Gecko 34/35 names) |
+|---|---|
+| `0x116bcb4` | `TrackBuffer::AppendDataToCurrentResource`, crash at `0x116bd0c` |
+| `0x116e540` | `TrackBuffer::AppendData` |
+| `0x116e858` | `SourceBuffer::AppendData(data, timestampOffset)`, the async part |
+| `0x11717b8` | The append runnable's `Run()` |
+
+**What it suggests for the TV.** On the TV the tube exists and videos play, so this exact cause is the emulator's. But the bug isn't: **whenever the decoder can't get its hardware tube, the next append kills the app**, with no JS-visible warning. At an ad break, YouTube's player switches the video element to another MediaSource (the ad, then back). If the new decoder asks for a tube before the old decoder has released its own, `tube_create` fails, and the next append crashes exactly when the ad starts. This is a hypothesis: it fits the crash and the code, but it needs the TV's log to confirm (two MediaSources in quick succession, the crash right after the first `addSourceBuffer` of the second).
+
+**In yt-tv.** [`mods.js`](../apps/yt-tv/js/mods.js) now refuses appends that the MSE spec says must throw `InvalidStateError` (MediaSource not `open`, buffer removed, media element in error), logs `MediaSource sourceopen/sourceended/sourceclose` and each refusal. That guards one way into the dead track buffer, a closed MediaSource, but **not the one the emulator shows**, where nothing is visible to JS. The emulator run with the guard crashed the same way.
+
 ## Limits
 
-- **No video.** Video and audio go to the hardware decoders (`/dev/dtv/video0`, `/dev/dtv/audio0`) through Panasonic's middleware. Faking those wouldn't test the TV's real playback, where crashes like yt-tv's ad crash happen.
+- **No video.** Video and audio go to the hardware decoders (`/dev/dtv/video0`, `/dev/dtv/audio0`) and the tube device through Panasonic's middleware, none of which exist here. The first H.264 append crashes the app (see [above](#yt-tv-and-the-mse-crash)). Faking those devices wouldn't test the TV's real playback either.
+- **YouTube's bot check.** From datacenter addresses, YouTube soon answers with "This content isn't available" or "Sign in to confirm you're not a bot", so yt-tv can't be tested there for long.
 - **Software rendering.** The TV composites with its Mali GPU; here Gecko's software compositor does it. Layout and JS are the TV's; GPU bugs and speed aren't.
 - **No Panasonic services.** None of the TV's daemons run, so `navigator.panaSystem` and anything that talks to them gets no answers. The sockets Gecko tries:
 
@@ -316,4 +355,4 @@ For checking web apps quickly, Mozilla's desktop Gecko 34 builds remain the prac
 
 1. **A remote control.** A fake `/tmp/gwin` that answers the `load` and sends key events in the format above.
 2. **The real display path.** With the GPU off, nothing goes through the fake `recs` and `genfb` devices. Capturing frames there would show the whole screen, system app included, as the TV draws it.
-3. **HTTPS.** Gecko checks certificates against its own NSS database in the profile. Behind an intercepting proxy, its CA has to be added there.
+3. **A fake tube.** A `/dev/tube_gen` in tvabi that allows one tube at a time would let the emulator play the ad switch: with `msetest` switching between two MediaSources, it would show whether a second `tube_create` before the first tube is released gives the crash, and test a fix in yt-tv (detach the old MediaSource and wait before attaching the new one).

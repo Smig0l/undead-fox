@@ -213,7 +213,7 @@
         report('MediaSource addSourceBuffer failed: ' + e);
         throw e;
       }
-      watchBuffer(buffer, type);
+      watchBuffer(buffer, type, this);
       return buffer;
     };
     ['endOfStream', 'removeSourceBuffer'].forEach(function (name) {
@@ -226,9 +226,57 @@
     });
   }
 
-  function watchBuffer(buffer, type) {
+  // The TV's Gecko crashes the app's process when data is appended to a
+  // SourceBuffer whose decoder has shut down: TrackBuffer's parent decoder is
+  // null by then (docs/b2g-qemu.md, "yt-tv and the MSE crash"). Refuse the
+  // appends the MSE spec says must throw InvalidStateError (MediaSource not
+  // open, buffer removed, media element in error), so they never reach it.
+  // This doesn't catch a decoder that died without an error: the emulator
+  // shows that case, with the MediaSource still 'open'.
+  if (MS && root.URL && URL.createObjectURL) {
+    var createObjectURL = URL.createObjectURL;
+    URL.createObjectURL = function (obj) {
+      var url = createObjectURL.apply(this, arguments);
+      if (obj instanceof MS) { obj._ytTvUrl = url; }
+      return url;
+    };
+  }
+
+  function mediaElementOf(source) {
+    if (!source._ytTvUrl) { return null; }
+    var els = document.querySelectorAll('video, audio');
+    for (var i = 0; i < els.length; i++) {
+      if (els[i].src === source._ytTvUrl || els[i].currentSrc === source._ytTvUrl) { return els[i]; }
+    }
+    return null;
+  }
+
+  function staleReason(buffer, source) {
+    if (source.readyState !== 'open') { return 'MediaSource is ' + source.readyState; }
+    var list = source.sourceBuffers, found = false;
+    for (var i = 0; i < list.length; i++) { if (list[i] === buffer) { found = true; } }
+    if (!found) { return 'buffer was removed from its MediaSource'; }
+    var el = mediaElementOf(source);
+    if (el && el.error) { return 'media element has error code ' + el.error.code; }
+    return '';
+  }
+
+  function invalidState(message) {
+    var e = new Error(message);
+    e.name = 'InvalidStateError';
+    e.code = 11;
+    return e;
+  }
+
+  function watchBuffer(buffer, type, source) {
     if (!buffer) { return; }
     var label = 'SourceBuffer ' + type.split(';')[0];
+    if (source && !source._ytTvWatched) {
+      source._ytTvWatched = true;
+      ['sourceopen', 'sourceended', 'sourceclose'].forEach(function (name) {
+        source.addEventListener(name, function () { report('MediaSource ' + name + ' event'); });
+      });
+    }
     ['error', 'abort'].forEach(function (name) {
       buffer.addEventListener(name, function () { report(label + ' ' + name + ' event'); });
     });
@@ -237,6 +285,11 @@
       if (typeof fn !== 'function') { return; }
       buffer[name] = function () {
         if (name !== 'appendBuffer') { report(label + ' ' + name + ' ' + Array.prototype.slice.call(arguments).join(' ')); }
+        var stale = source && name !== 'abort' ? staleReason(buffer, source) : '';
+        if (stale) {
+          report(label + ' ' + name + ' refused: ' + stale);
+          throw invalidState(label + ' ' + name + ': ' + stale);
+        }
         try { return fn.apply(this, arguments); } catch (e) {
           report(label + ' ' + name + ' threw ' + e);
           throw e;

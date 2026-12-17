@@ -65,6 +65,8 @@ node deploy.js <TV-IP> --uninstall yt-tv.dev      # to remove it
 | `yt-tv: page: page error: …` | An uncaught error in YouTube's page. |
 | `yt-tv: page: video loadstart/loadedmetadata/error code=N/…` | Player events, with time, size and buffered range. |
 | `yt-tv: page: MediaSource addSourceBuffer <type>`, `SourceBuffer … threw …` | Video formats as the player sets them up, and failed appends. A new type in the middle of a video points to an ad switching format. |
+| `yt-tv: page: MediaSource sourceopen/sourceended/sourceclose event` | The player opening and closing a MediaSource. At an ad break, look for a `sourceclose` and a new `addSourceBuffer` just before the crash. |
+| `yt-tv: page: SourceBuffer … appendBuffer refused: …` | An append the MSE spec forbids (MediaSource not open, buffer removed, video in error) was refused with `InvalidStateError` instead of reaching the TV's Gecko, which can crash on it. |
 | `yt-tv: page: page called window.close()` | YouTube closed itself; the app closes with it. |
 | `yt-tv: frame: error type=fatal` | The YouTube frame's process crashed. |
 
@@ -73,7 +75,7 @@ If the app vanishes with none of the last two, the whole app process died (the f
 ## To do
 
 - [x] **Log removed ads**, errors and player events (see [Logs](#logs)).
-- [ ] **Ads stitched into the stream.** Find out how the player crashes on them (the logs above), then skip them.
+- [ ] **Ads stitched into the stream.** Find out how the player crashes on them (the logs above), then skip them. The emulator shows a likely mechanism: the TV's Gecko kills the app on the next append whenever a new video decoder can't get its hardware video path, with nothing visible to JS (see [yt-tv and the MSE crash](../../docs/b2g-qemu.md#yt-tv-and-the-mse-crash)).
 - [ ] **SponsorBlock.** Skip sponsored segments inside videos, starting with the `sponsor` category. Its API (`sponsor.ajay.app`) accepts requests from any origin, so it doesn't need the proxy. TizenTube's `sponsorblock.js` is a good reference.
 
 ## Quirks of the TV's mozTCPSocket
